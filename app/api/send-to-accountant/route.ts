@@ -35,6 +35,10 @@ async function resolveRecipientEmails(region: string, userId: string): Promise<s
 
 const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function cleanEmailSubject(raw: string): string {
+  return raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
 function dedupeEmails(emails: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -264,6 +268,24 @@ export async function POST(request: Request) {
   const regionLabel =
     region.charAt(0).toUpperCase() + region.slice(1);
 
+  let emailSubject = cleanEmailSubject(formData.get("subject")?.toString() || "");
+  if (!emailSubject && ids.length === 1) {
+    const nameRes = await pool.query(
+      `SELECT fournisseur, "originalName" FROM invoices
+       WHERE id = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+       LIMIT 1`,
+      [ids[0], workspaceOwnerId],
+    );
+    const row = nameRes.rows[0] as { fournisseur?: string | null; originalName?: string | null } | undefined;
+    emailSubject = cleanEmailSubject(row?.fournisseur || row?.originalName || "Facture");
+  }
+  if (!emailSubject) {
+    return NextResponse.json(
+      { error: "Indiquez l’objet de l’email pour un envoi de plusieurs factures." },
+      { status: 400 },
+    );
+  }
+
   const primaryRecipient = recipientEmails[0] ?? "";
 
   let sendSuccess = false;
@@ -278,7 +300,7 @@ export async function POST(request: Request) {
       await transporter.sendMail({
         from: `${senderName} <${fromEmail}>`,
         to: [to],
-        subject: `[Compta IA] Transmission pièces justificatives – ${regionLabel}`,
+        subject: emailSubject,
         text: `${message}\n\nRégion : ${regionLabel}\nExpéditeur : ${senderName}\nFichiers joints : ${filteredAttachments.length}`,
         html: `
         <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto">

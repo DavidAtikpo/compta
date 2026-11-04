@@ -8,46 +8,47 @@ datasource db {
 }
 
 model User {
-  id                    String   @id @default(cuid())
-  email                 String   @unique
+  id                    String             @id @default(cuid())
+  email                 String             @unique
   passwordHash          String
   name                  String?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
   imageUrl              String?
-  aiOptimizations       AiOptimization[]
-  pdfHeaderText         String?
   pdfFooterText         String?
-  pdfHeaderImageUrl     String?
+  pdfHeaderText         String?
   pdfFooterImageUrl     String?
-  pdfLogoUrl            String?
-  pdfHeaderTitle        String?
   pdfHeaderAddress      String?
+  pdfHeaderImageUrl     String?
   pdfHeaderTableJson    String?
-  pdfHeaderLayout       String   @default("stacked")
-  aiCreditsBalance      Int      @default(2000)
-  billingPlan           String   @default("starter")
+  pdfHeaderTitle        String?
+  pdfLogoUrl            String?
+  pdfHeaderLayout       String             @default("stacked")
+  aiCreditsBalance      Int                @default(2000)
+  billingPlan           String             @default("starter")
   deletedAt             DateTime?
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
-  invoices              Invoice[]
-  sendHistory           SendHistory[]
   accountants           Accountant[]
-  structures            Structure[]
+  aiOptimizations       AiOptimization[]
   aiUsageLogs           AiUsageLog[]
   billingEvents         BillingEvent[]
-  ownedEnterprises      Enterprise[]       @relation("EnterpriseOwner")
   enterpriseMemberships EnterpriseMember[]
+  ownedEnterprises      Enterprise[]       @relation("EnterpriseOwner")
   submittedInvoices     Invoice[]          @relation("InvoiceSubmittedBy")
+  invoices              Invoice[]
+  sendHistory           SendHistory[]
+  structures            Structure[]
 }
 
 model Enterprise {
-  id        String   @id @default(cuid())
+  id        String             @id @default(cuid())
   name      String
   siret     String?
   ownerId   String
-  owner     User     @relation("EnterpriseOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
   members   EnterpriseMember[]
+  owner     User               @relation("EnterpriseOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
   @@index([ownerId])
   @@map("enterprises")
 }
@@ -55,18 +56,19 @@ model Enterprise {
 /// role: owner | manager | agent
 /// status: pending | active | removed
 model EnterpriseMember {
-  id            String             @id @default(cuid())
-  enterpriseId  String
-  enterprise    Enterprise         @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
-  userId        String?
-  user          User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
-  email         String
-  role          String             @default("agent")
-  status        String             @default("pending")
-  inviteToken   String?            @unique
-  joinedAt      DateTime?
-  createdAt     DateTime           @default(now())
-  updatedAt     DateTime           @updatedAt
+  id           String     @id @default(cuid())
+  enterpriseId String
+  userId       String?
+  email        String
+  role         String     @default("agent")
+  status       String     @default("pending")
+  inviteToken  String?    @unique
+  joinedAt     DateTime?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  enterprise   Enterprise @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  user         User?      @relation(fields: [userId], references: [id])
+
   @@unique([enterpriseId, email])
   @@index([enterpriseId])
   @@index([userId])
@@ -74,16 +76,16 @@ model EnterpriseMember {
 }
 
 model Structure {
-  id        String   @id @default(cuid())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String    @id @default(cuid())
   name      String
   region    String
   type      String
   siret     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  userId    String?
   deletedAt DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  user      User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@map("structures")
@@ -104,17 +106,16 @@ model LegalAlert {
 }
 
 model Accountant {
-  id        String   @id @default(cuid())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String    @id @default(cuid())
   region    String
   email     String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   label     String?
+  userId    String?
   deletedAt DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  invoices Invoice[]
+  user      User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  invoices  Invoice[]
 
   @@unique([userId, region, email])
   @@index([userId])
@@ -122,82 +123,79 @@ model Accountant {
 }
 
 model InvoiceFolder {
-  id        String   @id @default(uuid()) @db.Uuid
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId    String
-  name      String   @db.VarChar(255)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  name      String    @db.VarChar(255)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  invoices  Invoice[]
 
-  invoices Invoice[]
-
-  @@index([userId])
+  @@index([userId], map: "invoice_folders_user_id_idx")
   @@map("invoice_folders")
 }
 
 model Invoice {
-  id                 String      @id @default(cuid())
-  userId             String?
-  user               User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  submittedByUserId  String?
-  submittedBy        User?       @relation("InvoiceSubmittedBy", fields: [submittedByUserId], references: [id], onDelete: SetNull)
-  filename        String
-  originalName    String
-  size            Int
-  mimeType        String
-  ocrText         String?
-  region          String
-  accountantId    String?
-  accountant      Accountant? @relation(fields: [accountantId], references: [id], onDelete: SetNull)
-  sentAt          DateTime?
-  amount          Float?
-  category        String?
-  invoiceType     String      @default("achat")
-  status          String      @default("pending")
-  invoiceDate     DateTime?
-  fileUrl         String?
-  shareToken      String?     @unique
-  fournisseur     String?
-  numeroFacture   String?
-  montantHT       Float?
-  montantTVA      Float?
-  tauxTVA         Float?
-  montantTTC      Float?
-  isPaid          Boolean?
-  paidDate        DateTime?
-  structureId     String?
-  currency        String?   @default("EUR")
-  accountCode     String?
-  accountantReviewStatus String?
-  accountantReviewNote   String?
-  accountantReviewedAt   DateTime?
-  userConfirmedAt           DateTime?
+  id                        String           @id @default(cuid())
+  filename                  String
+  originalName              String
+  size                      Int
+  mimeType                  String
+  ocrText                   String?
+  region                    String
+  accountantId              String?
+  sentAt                    DateTime?
+  createdAt                 DateTime         @default(now())
+  updatedAt                 DateTime         @updatedAt
+  amount                    Float?
+  category                  String?
+  invoiceDate               DateTime?
+  status                    String           @default("pending")
+  fileUrl                   String?
+  fournisseur               String?
+  montantHT                 Float?
+  montantTTC                Float?
+  montantTVA                Float?
+  numeroFacture             String?
+  shareToken                String?          @unique
+  structureId               String?
+  tauxTVA                   Float?
+  userId                    String?
+  invoiceType               String           @default("achat")
+  isPaid                    Boolean?
+  paidDate                  DateTime?
+  deletedAt                 DateTime?
+  submittedByUserId         String?
+  currency                  String?          @default("EUR")
+  accountCode               String?
+  accountantReviewNote      String?
+  accountantReviewStatus    String?
+  accountantReviewedAt      DateTime?
+  userConfirmedAt           DateTime?        @db.Timestamptz(6)
   userConfirmedByUserId     String?
-  accountantReceivedAt      DateTime?
-  accountantReceivedByEmail String?
-  deletedAt       DateTime?
-  folderId        String?     @db.Uuid
-  folder          InvoiceFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-
-  aiOptimizations   AiOptimization[]
+  accountantReceivedAt      DateTime?        @db.Timestamptz(6)
+  accountantReceivedByEmail String?          @db.VarChar(255)
+  folderId                  String?          @db.Uuid
+  aiOptimizations           AiOptimization[]
+  accountant                Accountant?      @relation(fields: [accountantId], references: [id])
+  folder                    InvoiceFolder?   @relation(fields: [folderId], references: [id], onUpdate: NoAction, map: "invoices_folder_id_fkey")
+  submittedBy               User?            @relation("InvoiceSubmittedBy", fields: [submittedByUserId], references: [id])
+  user                      User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([submittedByUserId])
-  @@index([folderId])
   @@map("invoices")
 }
 
 model AiOptimization {
   id        String   @id @default(cuid())
-  userId    String?
-  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
   invoiceId String?
-  invoice   Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
   prompt    String
   response  String
   region    String
   createdAt DateTime @default(now())
+  userId    String?
+  invoice   Invoice? @relation(fields: [invoiceId], references: [id])
+  user      User?    @relation(fields: [userId], references: [id])
 
   @@index([userId])
   @@map("ai_optimizations")
@@ -205,8 +203,6 @@ model AiOptimization {
 
 model SendHistory {
   id             String   @id @default(cuid())
-  userId         String?
-  user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
   region         String
   recipientEmail String
   message        String
@@ -214,19 +210,21 @@ model SendHistory {
   sentAt         DateTime @default(now())
   success        Boolean  @default(true)
   error          String?
+  userId         String?
+  user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@map("send_history")
 }
 
-/** Destinataires par facture (créée au runtime, ne pas supprimer en prod). */
+/// * Destinataires par facture (créée au runtime, ne pas supprimer en prod).
 model InvoiceSendRecipient {
-  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   invoiceId    String
   userId       String
-  email        String   @db.VarChar(255)
+  email        String    @db.VarChar(255)
   accountantId String?
-  sentAt       DateTime @default(now()) @db.Timestamptz(6)
+  sentAt       DateTime? @default(now()) @db.Timestamptz(6)
 
   @@unique([invoiceId, email])
   @@index([invoiceId], map: "invoice_send_recipients_invoice_idx")
@@ -237,7 +235,6 @@ model InvoiceSendRecipient {
 model AiUsageLog {
   id             String   @id @default(cuid())
   userId         String
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   provider       String
   model          String
   promptChars    Int      @default(0)
@@ -247,6 +244,7 @@ model AiUsageLog {
   estimatedCost  Float    @default(0)
   creditsDebited Int      @default(0)
   createdAt      DateTime @default(now())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@map("ai_usage_logs")
@@ -261,23 +259,23 @@ model AdminAuditLog {
   entityType  String   @map("entity_type")
   entityId    String?  @map("entity_id")
   details     Json?
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([actorUserId, createdAt])
   @@map("admin_audit_logs")
 }
 
 model BillingEvent {
-  id         String   @id @default(cuid())
-  userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  type       String
-  credits    Int      @default(0)
-  amountEur  Float?
-  status     String   @default("succeeded")
-  reference  String?
-  metadata   String?
-  createdAt  DateTime @default(now())
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  credits   Int      @default(0)
+  amountEur Float?
+  status    String   @default("succeeded")
+  reference String?
+  metadata  String?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@map("billing_events")
@@ -285,10 +283,10 @@ model BillingEvent {
 
 /// Plan comptable général (PCG) — comptes système partagés
 model ChartAccount {
-  id        String @id @default(cuid())
-  num       String @unique
+  id        String  @id @default(cuid())
+  num       String  @unique
   label     String
-  pcgClass  Int    @map("pcg_class")
+  pcgClass  Int     @map("pcg_class")
   parentNum String? @map("parent_num")
 
   @@index([pcgClass])
@@ -297,23 +295,23 @@ model ChartAccount {
 
 /// Écriture comptable (opération avec pièces jointes optionnelles)
 model JournalEntry {
-  id                String         @id @default(cuid())
+  id                String           @id @default(cuid())
   userId            String
-  journalCode       String         @default("OD")
-  journalLabel      String         @default("Opérations diverses")
+  journalCode       String           @default("OD")
+  journalLabel      String           @default("Opérations diverses")
   entryDate         DateTime
   pieceRef          String?
   label             String
   invoiceId         String?
-  bankTransactionId String?        @unique
+  bankTransactionId String?          @unique
   attachmentUrl     String?
   attachmentName    String?
   mimeType          String?
   deletedAt         DateTime?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  bankTransaction   BankTransaction? @relation(fields: [bankTransactionId], references: [id])
   lines             JournalLine[]
-  bankTransaction   BankTransaction? @relation(fields: [bankTransactionId], references: [id], onDelete: SetNull)
 
   @@index([userId, entryDate])
   @@map("journal_entries")
@@ -322,11 +320,11 @@ model JournalEntry {
 model JournalLine {
   id           String       @id @default(cuid())
   entryId      String
-  entry        JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
   accountNum   String
   accountLabel String
   debit        Float        @default(0)
   credit       Float        @default(0)
+  entry        JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
 
   @@index([entryId])
   @@index([accountNum])
@@ -364,9 +362,7 @@ model BankTransaction {
   id               String           @id @default(cuid())
   userId           String
   bankAccountId    String?
-  bankAccount      BankAccount?     @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
   importBatchId    String?
-  importBatch      BankImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
   transactionDate  DateTime
   label            String
   amount           Float
@@ -374,8 +370,98 @@ model BankTransaction {
   matchedInvoiceId String?
   rawData          String?
   createdAt        DateTime         @default(now())
+  bankAccount      BankAccount?     @relation(fields: [bankAccountId], references: [id])
+  importBatch      BankImportBatch? @relation(fields: [importBatchId], references: [id])
   journalEntry     JournalEntry?
 
   @@index([userId, transactionDate])
   @@map("bank_transactions")
+}
+
+model compta_BankAccount {
+  id            String   @id
+  name          String
+  bankName      String?
+  accountNumber String?
+  iban          String?
+  balance       Float    @default(0)
+  glAccountCode String?
+  createdAt     DateTime @default(now())
+
+  @@map("BankAccount")
+}
+
+model compta_BankTransaction {
+  id             String   @id
+  bankAccountId  String
+  date           DateTime
+  label          String
+  amount         Float
+  reference      String?
+  reconciled     Boolean  @default(false)
+  journalEntryId String?
+
+  @@map("BankTransaction")
+}
+
+model compta_Invoice {
+  id             String    @id
+  number         String
+  type           String
+  thirdPartyId   String
+  date           DateTime
+  dueDate        DateTime?
+  status         String    @default("draft")
+  subtotal       Float
+  vatAmount      Float     @default(0)
+  total          Float
+  notes          String?
+  journalEntryId String?
+  createdAt      DateTime  @default(now())
+
+  @@map("Invoice")
+}
+
+model InvoiceLine {
+  id          String  @id
+  invoiceId   String
+  description String
+  quantity    Float   @default(1)
+  unitPrice   Float
+  vatRate     Float   @default(0)
+  amount      Float
+  accountId   String?
+}
+
+model Payment {
+  id             String   @id
+  invoiceId      String?
+  thirdPartyId   String
+  amount         Float
+  date           DateTime
+  method         String
+  reference      String?
+  bankAccountId  String?
+  journalEntryId String?
+  createdAt      DateTime @default(now())
+}
+
+model VatRate {
+  id       String  @id
+  name     String
+  rate     Float
+  type     String  @default("standard")
+  isActive Boolean @default(true)
+}
+
+model invoice_cabinet_sends {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId String
+  userId    String
+  region    String   @db.VarChar(64)
+  sentAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([invoiceId, userId, region])
+  @@index([invoiceId], map: "invoice_cabinet_sends_invoice_idx")
+  @@index([userId], map: "invoice_cabinet_sends_user_idx")
 }

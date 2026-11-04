@@ -9,11 +9,16 @@ export type SendToCabinetInvoice = {
   id: string;
   region: string;
   originalName: string;
+  fournisseur?: string | null;
   fileUrl?: string | null;
   userConfirmedAt?: string | null;
   sentAt?: string | null;
   status?: string;
 };
+
+function subjectForSingleInvoice(inv: SendToCabinetInvoice): string {
+  return inv.fournisseur?.trim() || inv.originalName?.trim() || "Facture";
+}
 
 type AccountantRow = {
   id: string;
@@ -54,6 +59,7 @@ export function SendToCabinetModal({
   const [accountants, setAccountants] = useState<AccountantRow[]>([]);
   const [loadingAcc, setLoadingAcc] = useState(false);
   const [senderName, setSenderName] = useState(defaultSenderName?.trim() || "Client Compta IA");
+  const [subject, setSubject] = useState("");
   const [message, setMessage] = useState(
     "Bonjour,\n\nVeuillez trouver ci-joint les pièces justificatives comptables.\n\nCordialement",
   );
@@ -91,11 +97,14 @@ export function SendToCabinetModal({
     }));
   }, [eligible, accountants, restrictKey]);
 
+  const isGroupSend = eligible.length > 1;
+
   useEffect(() => {
     if (!open) return;
     setSenderName(defaultSenderName?.trim() || "Client Compta IA");
+    setSubject(eligible.length === 1 ? subjectForSingleInvoice(eligible[0]!) : "");
     setError(null);
-  }, [open, defaultSenderName]);
+  }, [open, defaultSenderName, eligible]);
 
   useEffect(() => {
     if (!open || !token) return;
@@ -155,6 +164,11 @@ export function SendToCabinetModal({
       );
       return;
     }
+    const emailSubject = subject.trim();
+    if (!emailSubject) {
+      setError("Indiquez l’objet de l’email.");
+      return;
+    }
 
     setSending(true);
     setError(null);
@@ -174,6 +188,7 @@ export function SendToCabinetModal({
         const fd = new FormData();
         fd.append("region", batch.regionKey);
         fd.append("senderName", senderName.trim() || "Client Compta IA");
+        fd.append("subject", emailSubject);
         fd.append("message", message);
         for (const id of batch.invoices.map((i) => i.id)) {
           fd.append("invoiceIds", id);
@@ -229,8 +244,8 @@ export function SendToCabinetModal({
             </h2>
             <p className="mt-1 text-xs text-slate-500">
               {restrictKey
-                ? "Les pièces peuvent venir de n’importe quel pays ; seuls les emails du cabinet sélectionné ci-dessous recevront l’envoi."
-                : "Les factures partent vers le(s) cabinet(s) configuré(s) pour leur pays."}{" "}
+                ? "Les pièces peuvent venir de n’importe quel pays ; un email avec les fichiers joints part vers le cabinet sélectionné."
+                : "Un email avec les fichiers joints part vers le cabinet du pays de chaque facture."}{" "}
               <Link href="/settings" className="font-medium text-indigo-700 hover:underline" onClick={onClose}>
                 Paramètres → Cabinets par pays
               </Link>
@@ -300,6 +315,19 @@ export function SendToCabinetModal({
             ))
           )}
 
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-600">Objet de l’email</label>
+            <input
+              type="text"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder={isGroupSend ? "Saisissez l’objet de l’envoi groupé" : "Nom du fournisseur"}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
+            />
+            {!isGroupSend && (
+              <p className="mt-1 text-[10px] text-slate-500">Prérempli avec le nom du fournisseur. Vous pouvez le modifier.</p>
+            )}
+          </div>
           <div>
             <label className="mb-1 block text-[11px] font-medium text-slate-600">Nom expéditeur</label>
             <input

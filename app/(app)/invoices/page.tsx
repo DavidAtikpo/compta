@@ -17,6 +17,7 @@ import { InvoicePhotoCropModal } from "@/components/InvoicePhotoCropModal";
 import { SendToCabinetModal, type SendToCabinetInvoice } from "@/components/SendToCabinetModal";
 import { UploadRingSpinner } from "@/components/UploadRingSpinner";
 import { isCabinetFeatureEnabledClient } from "@/lib/cabinet-feature";
+import { imageFileToPdf, isInvoicePhotoFile } from "@/lib/image-to-pdf";
 import {
   IMAP_REGION_OPTIONS_SORTED,
   imapCountryFilterMatch,
@@ -782,6 +783,7 @@ export default function InvoicesPage() {
         id: inv.id,
         region: inv.region,
         originalName: inv.originalName,
+        fournisseur: inv.fournisseur,
         fileUrl: inv.fileUrl,
         userConfirmedAt: inv.userConfirmedAt,
         sentAt: inv.sentAt,
@@ -1285,31 +1287,57 @@ export default function InvoicesPage() {
     setDraftUploadMessage("Préparation…");
     setCurrentUploadingFileName(null);
     try {
-      setFiles((prev) => [...prev, ...validFiles]);
+      const prepared: File[] = [];
+      const ocrSources = new Map<string, File>();
+      const convertErrors: string[] = [];
+      for (const file of validFiles) {
+        if (!isInvoicePhotoFile(file)) {
+          prepared.push(file);
+          continue;
+        }
+        setCurrentUploadingFileName(file.name);
+        setDraftUploadMessage("Conversion en PDF…");
+        setOcrStatus(`Conversion en PDF : ${file.name}`);
+        try {
+          const pdf = await imageFileToPdf(file);
+          prepared.push(pdf);
+          ocrSources.set(fileKey(pdf), file);
+        } catch (e) {
+          convertErrors.push(`${file.name} : ${(e as Error).message || "conversion PDF impossible"}`);
+        }
+      }
+      if (prepared.length === 0) {
+        setUploadResult(`Conversion PDF impossible : ${convertErrors.join(" | ")}`);
+        setOcrStatus("");
+        return;
+      }
+
+      setFiles((prev) => [...prev, ...prepared]);
       setUploadResult("");
       setOcrStatus("Traitement en cours…");
       setFileProgress((prev) => {
         const next = { ...prev };
-        for (const file of validFiles) next[fileKey(file)] = { phase: "uploading" };
+        for (const file of prepared) next[fileKey(file)] = { phase: "uploading" };
         return next;
       });
       setDraftUploadMessage("Enregistrement sécurisé sur Cloudinary…");
-      setOcrStatus(`Upload Cloudinary 0/${validFiles.length}…`);
+      setOcrStatus(`Upload Cloudinary 0/${prepared.length}…`);
       const urls: UploadedDraftUrl[] = [];
-      const uploadErrors: string[] = [];
-      for (let ui = 0; ui < validFiles.length; ui++) {
-        const file = validFiles[ui]!;
+      const uploadErrors: string[] = [...convertErrors];
+      for (let ui = 0; ui < prepared.length; ui++) {
+        const file = prepared[ui]!;
         const key = fileKey(file);
         setCurrentUploadingFileName(file.name);
-        setOcrStatus(`Upload Cloudinary ${ui + 1}/${validFiles.length} : ${file.name}`);
+        setOcrStatus(`Upload Cloudinary ${ui + 1}/${prepared.length} : ${file.name}`);
         const result = await uploadToCloudinary(file);
         if ("url" in result) {
           urls.push({ key, name: file.name, url: result.url });
           setFileProgress((prev) => ({ ...prev, [key]: { phase: "uploaded" } }));
-          if (isDraftImageFile(file)) {
-            setOcrStatus(`Lecture du texte sur l’appareil (${ui + 1}/${validFiles.length})…`);
+          const ocrSource = ocrSources.get(key);
+          if (ocrSource) {
+            setOcrStatus(`Lecture du texte sur l’appareil (${ui + 1}/${prepared.length})…`);
             try {
-              const text = await ocrImageFileInBrowser(file);
+              const text = await ocrImageFileInBrowser(ocrSource);
               if (
                 text &&
                 (isOcrTextQualityGood(text) || isOcrTextLooselyUsable(text))
@@ -1332,8 +1360,8 @@ export default function InvoicesPage() {
       setCurrentUploadingFileName(null);
       setUploadedUrls((prev) => [...prev, ...urls]);
       if (uploadErrors.length > 0) {
-        setUploadResult(`⚠️ Erreur upload Cloudinary : ${uploadErrors.join(" | ")}`);
-        setOcrStatus(`${urls.length}/${validFiles.length} fichier(s) sur Cloudinary. Corrigez ou retirez les fichiers en erreur.`);
+        setUploadResult(`⚠️ ${uploadErrors.join(" | ")}`);
+        setOcrStatus(`${urls.length}/${prepared.length} fichier(s) sur Cloudinary. Corrigez ou retirez les fichiers en erreur.`);
       } else {
         setOcrStatus(
           `✓ ${urls.length} pièce(s) sur Cloudinary. Cliquez « Enregistrer » — l’extraction se fera sur la liste des factures.`,
@@ -3346,7 +3374,7 @@ export default function InvoicesPage() {
                   className="flex min-h-[3.5rem] flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-dashed border-slate-400 bg-slate-50 px-3 py-3.5 text-slate-800 transition active:bg-slate-100 max-sm:text-[13px] sm:min-h-0 sm:border sm:border-slate-300 sm:bg-white sm:py-3 sm:text-slate-600 sm:hover:border-slate-400 sm:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className="text-xs font-semibold sm:text-[11px]">Prendre une photo</span>
-                  <span className="text-[10px] text-slate-500 sm:text-[10px]">Puis recadrage</span>
+                  <span className="text-[10px] text-slate-500 sm:text-[10px]">Recadrage, puis PDF</span>
                 </button>
                 <button
                   type="button"
@@ -3356,7 +3384,7 @@ export default function InvoicesPage() {
                   className="flex min-h-[3.5rem] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3.5 text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 max-sm:text-[13px] sm:min-h-0 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className="text-[11px] font-medium">Fichiers</span>
-                  <span className="text-[10px] text-slate-400">Multi-sélection</span>
+                  <span className="text-[10px] text-slate-400">JPG/PNG → PDF</span>
                 </button>
                 <button
                   type="button"

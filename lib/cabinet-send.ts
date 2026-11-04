@@ -114,6 +114,7 @@ export async function sendInvoicesToCabinet(options: {
   recipientEmails?: string[];
   senderName?: string;
   message?: string;
+  subject?: string;
 }): Promise<CabinetSendResult> {
   if (!isCabinetFeatureEnabled()) {
     return { success: false, error: CABINET_FEATURE_DISABLED_MESSAGE, message: "" };
@@ -186,6 +187,31 @@ export async function sendInvoicesToCabinet(options: {
   const recipientEmail = recipientEmails.join(", ");
   const primaryRecipient = recipientEmails[0] ?? "";
   const regionLabel = regionKey.charAt(0).toUpperCase() + regionKey.slice(1);
+  let emailSubject = String(options.subject || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  if (!emailSubject && ids.length === 1) {
+    const nameRes = await pool.query(
+      `SELECT fournisseur, "originalName" FROM invoices
+       WHERE id = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+       LIMIT 1`,
+      [ids[0], workspaceOwnerId],
+    );
+    const row = nameRes.rows[0] as { fournisseur?: string | null; originalName?: string | null } | undefined;
+    emailSubject = String(row?.fournisseur || row?.originalName || "Facture")
+      .replace(/[\r\n]+/g, " ")
+      .trim()
+      .slice(0, 180);
+  }
+  if (!emailSubject) {
+    return {
+      success: false,
+      error: "Indiquez l’objet de l’email pour un envoi de plusieurs factures.",
+      message: "",
+    };
+  }
 
   const transporter = nodemailer.createTransport({
     host: smtpHost,
@@ -207,7 +233,7 @@ export async function sendInvoicesToCabinet(options: {
       await transporter.sendMail({
         from: `${senderName} <${fromEmail}>`,
         to: [to],
-        subject: `[Compta IA] Transmission pièces justificatives – ${regionLabel}`,
+        subject: emailSubject,
         text: `${message}\n\nRégion : ${regionLabel}\nExpéditeur : ${senderName}\nFichiers joints : ${filteredAttachments.length}`,
         html: `
         <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto">
