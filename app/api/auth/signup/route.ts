@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { ensureAppDatabaseSchema } from "@/lib/ensure-app-schema";
 import { prisma } from "../../../../lib/prisma";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
@@ -19,6 +20,15 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "Email et mot de passe (6 caractères minimum) sont requis." },
       { status: 400 }
+    );
+  }
+
+  try {
+    await ensureAppDatabaseSchema();
+  } catch {
+    return NextResponse.json(
+      { error: "Base de données en cours de mise à jour. Réessayez dans quelques secondes." },
+      { status: 503 },
     );
   }
 
