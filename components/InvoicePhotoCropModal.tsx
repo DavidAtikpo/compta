@@ -3,11 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Cropper from "react-easy-crop";
 import type { Area } from "react-easy-crop";
-import { getCroppedImageFile } from "@/lib/crop-image";
+import { getCroppedImageFile, loadImageDimensions } from "@/lib/crop-image";
 import "react-easy-crop/react-easy-crop.css";
-
-/** Ratio type facture / reçu (éviter le ratio naturel très haut qui coupe les côtés au zoom). */
-const CROP_ASPECT = 4 / 5;
 
 type InvoicePhotoCropModalProps = {
   open: boolean;
@@ -16,6 +13,19 @@ type InvoicePhotoCropModalProps = {
   onCancel: () => void;
   onConfirm: (croppedFile: File) => void | Promise<void>;
 };
+
+const FULL_IMAGE_CROP: Area = { x: 0, y: 0, width: 100, height: 100 };
+
+function mediaFitZoom(mediaSize: {
+  width: number;
+  height: number;
+  naturalWidth: number;
+  naturalHeight: number;
+}): number {
+  return mediaSize.width > mediaSize.height
+    ? mediaSize.width / mediaSize.naturalWidth
+    : mediaSize.height / mediaSize.naturalHeight;
+}
 
 export function InvoicePhotoCropModal({
   open,
@@ -26,17 +36,35 @@ export function InvoicePhotoCropModal({
 }: InvoicePhotoCropModalProps) {
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
+  const [aspect, setAspect] = useState(3 / 4);
+  const [minZoom, setMinZoom] = useState(0.15);
+  const [cropperReady, setCropperReady] = useState(false);
   const [croppedAreaPixels, setCroppedAreaPixels] = useState<Area | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   useEffect(() => {
-    if (!open || !imageSrc) return;
+    if (!open || !imageSrc) {
+      setCropperReady(false);
+      return;
+    }
     setCrop({ x: 0, y: 0 });
     setZoom(1);
     setCroppedAreaPixels(null);
     setErr("");
     setBusy(false);
+    setCropperReady(false);
+
+    let cancelled = false;
+    void loadImageDimensions(imageSrc).then(({ width, height }) => {
+      if (cancelled || width < 1 || height < 1) return;
+      setAspect(width / height);
+      setCropperReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [open, imageSrc]);
 
   useEffect(() => {
@@ -48,8 +76,16 @@ export function InvoicePhotoCropModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onCancel]);
 
-  const onCropComplete = useCallback((_a: Area, pixels: Area) => {
+  const onCropAreaChange = useCallback((_a: Area, pixels: Area) => {
     setCroppedAreaPixels(pixels);
+  }, []);
+
+  const onMediaLoaded = useCallback((mediaSize: { width: number; height: number; naturalWidth: number; naturalHeight: number }) => {
+    const fitZoom = mediaFitZoom(mediaSize);
+    const safeMin = Math.max(0.15, Math.min(1, fitZoom * 0.98));
+    setMinZoom(safeMin);
+    setZoom(safeMin);
+    setCrop({ x: 0, y: 0 });
   }, []);
 
   const handleConfirm = async () => {
@@ -69,6 +105,19 @@ export function InvoicePhotoCropModal({
       await onConfirm(out);
     } catch (e) {
       setErr((e as Error).message || "Recadrage impossible.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUseFullPhoto = async () => {
+    if (!sourceFile) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await onConfirm(sourceFile);
+    } catch (e) {
+      setErr((e as Error).message || "Impossible d’utiliser la photo.");
     } finally {
       setBusy(false);
     }
@@ -98,36 +147,46 @@ export function InvoicePhotoCropModal({
       </div>
 
       <p className="shrink-0 px-3 py-2 text-[11px] leading-snug text-slate-400 sm:px-4 sm:text-xs">
-        Pincez ou utilisez le curseur pour zoomer. Déplacez l’image pour garder toute la facture visible
-        — le cadre garde un format document (4:5) pour limiter les bords coupés.
+        Par défaut, <strong className="font-semibold text-slate-200">toute la photo</strong> est
+        conservée (même proportions que votre cliché). Zoomez seulement si vous voulez rogner des
+        bords. Sinon, utilisez « Photo entière ».
       </p>
 
-      {/* Zone plus haute sur mobile pour mieux voir le recadrage */}
       <div className="relative min-h-[min(68dvh,620px)] w-full flex-1 sm:min-h-0 sm:flex-1 sm:max-h-[min(58vh,560px)]">
-        <Cropper
-          image={imageSrc}
-          crop={crop}
-          zoom={zoom}
-          rotation={0}
-          aspect={CROP_ASPECT}
-          minZoom={0.75}
-          maxZoom={5}
-          zoomSpeed={0.45}
-          onCropChange={setCrop}
-          onZoomChange={setZoom}
-          onCropComplete={onCropComplete}
-          cropShape="rect"
-          showGrid
-          restrictPosition
-          objectFit="contain"
-          style={{
-            containerStyle: {
-              width: "100%",
-              height: "100%",
-              position: "relative",
-            },
-          }}
-        />
+        {!cropperReady ? (
+          <div className="flex h-full items-center justify-center text-sm text-slate-400">
+            Chargement de l’image…
+          </div>
+        ) : (
+          <Cropper
+            key={imageSrc}
+            image={imageSrc}
+            crop={crop}
+            zoom={zoom}
+            rotation={0}
+            aspect={aspect}
+            minZoom={minZoom}
+            maxZoom={5}
+            zoomSpeed={0.45}
+            onCropChange={setCrop}
+            onZoomChange={setZoom}
+            onCropComplete={onCropAreaChange}
+            onCropAreaChange={onCropAreaChange}
+            onMediaLoaded={onMediaLoaded}
+            initialCroppedAreaPercentages={FULL_IMAGE_CROP}
+            cropShape="rect"
+            showGrid
+            restrictPosition={false}
+            objectFit="contain"
+            style={{
+              containerStyle: {
+                width: "100%",
+                height: "100%",
+                position: "relative",
+              },
+            }}
+          />
+        )}
       </div>
 
       <div className="shrink-0 space-y-2 border-t border-slate-700 bg-slate-900 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:px-4">
@@ -137,7 +196,7 @@ export function InvoicePhotoCropModal({
           </span>
           <input
             type="range"
-            min={0.75}
+            min={minZoom}
             max={5}
             step={0.05}
             value={zoom}
@@ -149,6 +208,14 @@ export function InvoicePhotoCropModal({
           </span>
         </div>
         {err && <p className="text-center text-[11px] text-amber-300">{err}</p>}
+        <button
+          type="button"
+          onClick={() => void handleUseFullPhoto()}
+          disabled={busy || !sourceFile}
+          className="w-full rounded-xl border border-slate-500 py-2.5 text-sm font-semibold text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Photo entière (sans recadrage)
+        </button>
         <button
           type="button"
           onClick={() => void handleConfirm()}

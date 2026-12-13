@@ -1,9 +1,15 @@
 import type { Area } from "react-easy-crop";
 
-function loadImage(src: string): Promise<HTMLImageElement> {
+/** Dimensions affichées (orientation EXIF appliquée), pour caler le cadre de recadrage. */
+export function loadImageDimensions(src: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.addEventListener("load", () => resolve(image));
+    image.addEventListener("load", () => {
+      resolve({
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      });
+    });
     image.addEventListener("error", (err) => reject(err));
     image.src = src;
   });
@@ -11,6 +17,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 /**
  * Découpe la zone `pixelCrop` dans l’image et renvoie un fichier (JPEG ou PNG).
+ * Utilise createImageBitmap + orientation EXIF pour coller à ce que voit le recadreur.
  */
 export async function getCroppedImageFile(
   imageSrc: string,
@@ -19,32 +26,39 @@ export async function getCroppedImageFile(
   mimeType: string,
   quality = 0.9,
 ): Promise<File> {
-  const image = await loadImage(imageSrc);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(pixelCrop.width));
-  canvas.height = Math.max(1, Math.round(pixelCrop.height));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D indisponible");
+  const blob = await fetch(imageSrc).then((r) => r.blob());
+  const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+  try {
+    const canvas = document.createElement("canvas");
+    const w = Math.max(1, Math.round(pixelCrop.width));
+    const h = Math.max(1, Math.round(pixelCrop.height));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D indisponible");
 
-  ctx.drawImage(
-    image,
-    pixelCrop.x,
-    pixelCrop.y,
-    pixelCrop.width,
-    pixelCrop.height,
-    0,
-    0,
-    canvas.width,
-    canvas.height,
-  );
+    ctx.drawImage(
+      bitmap,
+      pixelCrop.x,
+      pixelCrop.y,
+      pixelCrop.width,
+      pixelCrop.height,
+      0,
+      0,
+      w,
+      h,
+    );
 
-  const outMime = mimeType.includes("png") ? "image/png" : "image/jpeg";
-  const blob: Blob | null = await new Promise((resolve) =>
-    canvas.toBlob((b) => resolve(b), outMime, outMime === "image/jpeg" ? quality : undefined),
-  );
-  if (!blob) throw new Error("Export image vide");
+    const outMime = mimeType.includes("png") ? "image/png" : "image/jpeg";
+    const outBlob: Blob | null = await new Promise((resolve) =>
+      canvas.toBlob((b) => resolve(b), outMime, outMime === "image/jpeg" ? quality : undefined),
+    );
+    if (!outBlob) throw new Error("Export image vide");
 
-  const base = originalName.replace(/\.[^./\\]+$/, "").replace(/[^\w.-]+/g, "_") || "photo";
-  const ext = outMime === "image/png" ? "png" : "jpg";
-  return new File([blob], `${base}.${ext}`, { type: outMime });
+    const base = originalName.replace(/\.[^./\\]+$/, "").replace(/[^\w.-]+/g, "_") || "photo";
+    const ext = outMime === "image/png" ? "png" : "jpg";
+    return new File([outBlob], `${base}.${ext}`, { type: outMime });
+  } finally {
+    bitmap.close();
+  }
 }

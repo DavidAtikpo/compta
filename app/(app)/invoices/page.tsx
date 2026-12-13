@@ -1335,18 +1335,19 @@ export default function InvoicesPage() {
           setFileProgress((prev) => ({ ...prev, [key]: { phase: "uploaded" } }));
           const ocrSource = ocrSources.get(key);
           if (ocrSource) {
-            setOcrStatus(`Lecture du texte sur l’appareil (${ui + 1}/${prepared.length})…`);
-            try {
-              const text = await ocrImageFileInBrowser(ocrSource);
-              if (
-                text &&
-                (isOcrTextQualityGood(text) || isOcrTextLooselyUsable(text))
-              ) {
-                setClientOcrByFileKey((prev) => ({ ...prev, [key]: text }));
+            void (async () => {
+              try {
+                const text = await ocrImageFileInBrowser(ocrSource);
+                if (
+                  text &&
+                  (isOcrTextQualityGood(text) || isOcrTextLooselyUsable(text))
+                ) {
+                  setClientOcrByFileKey((prev) => ({ ...prev, [key]: text }));
+                }
+              } catch {
+                /* secours optionnel — l’extraction serveur prend le relais */
               }
-            } catch {
-              /* secours optionnel */
-            }
+            })();
           }
         } else {
           uploadErrors.push(`${file.name} : ${result.error}`);
@@ -1364,7 +1365,7 @@ export default function InvoicesPage() {
         setOcrStatus(`${urls.length}/${prepared.length} fichier(s) sur Cloudinary. Corrigez ou retirez les fichiers en erreur.`);
       } else {
         setOcrStatus(
-          `✓ ${urls.length} pièce(s) sur Cloudinary. Cliquez « Enregistrer » — l’extraction se fera sur la liste des factures.`,
+          `✓ ${urls.length} pièce(s) sur Cloudinary. Vous pouvez enregistrer tout de suite — lecture texte éventuelle en arrière-plan, extraction sur la liste ensuite.`,
         );
       }
     } finally {

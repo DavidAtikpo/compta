@@ -2,8 +2,8 @@ import { PDFDocument } from "pdf-lib";
 
 const A4_W = 595.28;
 const A4_H = 841.89;
-/** Long edge ~ A4 at 300 dpi, so phone photos stay readable without huge files. */
-const MAX_EDGE = 2480;
+/** Lisible à l’écran / impression, sans PDF trop lourd (upload mobile). */
+const MAX_EDGE = 1920;
 
 export function isInvoicePhotoFile(file: File): boolean {
   if (file.type === "image/jpeg" || file.type === "image/jpg" || file.type === "image/png") {
