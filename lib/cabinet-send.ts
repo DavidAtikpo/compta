@@ -7,6 +7,7 @@ import { persistInvoiceSendRecipients } from "./invoice-send-recipients";
 import { persistInvoiceCabinetSends } from "./invoice-cabinet-sends";
 import { downloadInvoiceFileBuffer } from "./invoice-file-download";
 import { ensureInvoiceShareTokens } from "./ensure-invoice-share-token";
+import { notifyCabinetSendToUsers } from "./user-notifications";
 
 const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -115,6 +116,10 @@ export async function sendInvoicesToCabinet(options: {
   senderName?: string;
   message?: string;
   subject?: string;
+  /** Envoi planifié (cron) : libellé notification distinct. */
+  automated?: boolean;
+  /** Comptes à notifier ; par défaut le propriétaire du workspace. */
+  notifyUserIds?: string[];
 }): Promise<CabinetSendResult> {
   if (!isCabinetFeatureEnabled()) {
     return { success: false, error: CABINET_FEATURE_DISABLED_MESSAGE, message: "" };
@@ -345,6 +350,21 @@ export async function sendInvoicesToCabinet(options: {
     recipientEmails.length === 1
       ? recipientEmails[0]
       : `${recipientEmails.length} cabinets (${recipientEmail})`;
+
+  const notifyIds = new Set<string>(options.notifyUserIds ?? [workspaceOwnerId]);
+  notifyIds.add(workspaceOwnerId);
+  if (actorUserId) notifyIds.add(actorUserId);
+  try {
+    await notifyCabinetSendToUsers({
+      userIds: [...notifyIds],
+      region: regionKey,
+      invoiceCount: attachmentInvoiceIds.length,
+      recipients: recipientEmails,
+      automated: !!options.automated,
+    });
+  } catch (notifyErr) {
+    console.warn("cabinet send notification failed:", (notifyErr as Error).message);
+  }
 
   return {
     success: true,

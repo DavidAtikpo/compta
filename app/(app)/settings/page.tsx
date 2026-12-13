@@ -131,6 +131,19 @@ export default function SettingsPage() {
   const [newCabinet, setNewCabinet] = useState({ region: "france", email: "", label: "" });
   const [cabinetMsg, setCabinetMsg] = useState("");
   const [cabinetSaving, setCabinetSaving] = useState(false);
+  const [cabinetSchedule, setCabinetSchedule] = useState({
+    enabled: false,
+    frequency: "off" as "off" | "daily" | "weekly" | "monthly",
+    hourParis: 8,
+    weekday: 1,
+    monthDay: 1,
+    onlyConfirmed: true,
+    notifyInApp: true,
+    notifyEmail: true,
+    canEdit: true,
+  });
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleMsg, setScheduleMsg] = useState("");
 
   const visibleTabs = useMemo(() => {
     const tabs = [...TABS];
@@ -149,6 +162,37 @@ export default function SettingsPage() {
       if (res.ok) {
         const data = (await res.json()) as AccountantRow[];
         setAccountants(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      /* silent */
+    }
+  }, [cabinetFeatureOn]);
+
+  const loadCabinetSchedule = useCallback(async () => {
+    if (!cabinetFeatureOn) return;
+    const t = getToken();
+    if (!t) return;
+    try {
+      const res = await fetch("/api/user/cabinet-schedule", {
+        headers: { Authorization: `Bearer ${t}` },
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setCabinetSchedule((prev) => ({
+          ...prev,
+          enabled: !!d.enabled,
+          frequency:
+            d.frequency === "daily" || d.frequency === "weekly" || d.frequency === "monthly"
+              ? d.frequency
+              : "off",
+          hourParis: Number(d.hourParis ?? 8),
+          weekday: Number(d.weekday ?? 1),
+          monthDay: Number(d.monthDay ?? 1),
+          onlyConfirmed: d.onlyConfirmed !== false,
+          notifyInApp: d.notifyInApp !== false,
+          notifyEmail: d.notifyEmail !== false,
+          canEdit: d.canEdit !== false,
+        }));
       }
     } catch {
       /* silent */
@@ -193,17 +237,20 @@ export default function SettingsPage() {
     void loadMe();
     void loadCredits();
     void loadAccountants();
+    void loadCabinetSchedule();
     if (typeof window !== "undefined") {
       const r = window.localStorage.getItem(LS_DEFAULT_REGION);
       if (r?.trim()) setDefaultInvoiceRegion(r.trim().toLowerCase());
       const p = new URLSearchParams(window.location.search);
+      const tabParam = p.get("tab");
+      if (tabParam === "cabinets" && cabinetFeatureOn) setTab("cabinets");
       if (p.get("planPurchase") === "success") {
         setPlanMsg("Abonnement activé. Merci !");
         void loadMe();
         notifyProfileChanged();
       }
     }
-  }, [loadMe, loadAccountants]);
+  }, [loadMe, loadAccountants, loadCabinetSchedule, cabinetFeatureOn]);
 
   const loadCredits = async () => {
     const t = getToken();
@@ -609,6 +656,46 @@ export default function SettingsPage() {
     } finally {
       setCabinetSaving(false);
       setTimeout(() => setCabinetMsg(""), 4000);
+    }
+  };
+
+  const handleSaveCabinetSchedule = async () => {
+    const t = getToken();
+    if (!t) return;
+    if (!cabinetSchedule.canEdit) {
+      setScheduleMsg("Seul le propriétaire du compte peut modifier la planification.");
+      return;
+    }
+    setScheduleSaving(true);
+    setScheduleMsg("");
+    try {
+      const freq = cabinetSchedule.enabled ? cabinetSchedule.frequency : "off";
+      const res = await fetch("/api/user/cabinet-schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${t}` },
+        body: JSON.stringify({
+          enabled: cabinetSchedule.enabled && freq !== "off",
+          frequency: freq,
+          hourParis: cabinetSchedule.hourParis,
+          weekday: cabinetSchedule.weekday,
+          monthDay: cabinetSchedule.monthDay,
+          onlyConfirmed: cabinetSchedule.onlyConfirmed,
+          notifyInApp: cabinetSchedule.notifyInApp,
+          notifyEmail: cabinetSchedule.notifyEmail,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setScheduleMsg(typeof d.error === "string" ? d.error : "Erreur enregistrement.");
+        return;
+      }
+      setScheduleMsg("Planification enregistrée.");
+      await loadCabinetSchedule();
+    } catch {
+      setScheduleMsg("Erreur réseau.");
+    } finally {
+      setScheduleSaving(false);
+      setTimeout(() => setScheduleMsg(""), 5000);
     }
   };
 
@@ -1516,6 +1603,161 @@ export default function SettingsPage() {
               </Link>
             </div>
             <div className="space-y-5 p-6">
+              <div className="space-y-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Envoi automatique au cabinet</p>
+                  <p className="mt-1 text-xs text-slate-600">
+                    À l’heure choisie (fuseau Europe/Paris), les factures prêtes sont regroupées par pays et envoyées aux
+                    cabinets configurés. Vous recevez une notification à chaque envoi (manuel ou planifié).
+                  </p>
+                </div>
+                {!cabinetSchedule.canEdit && (
+                  <p className="text-xs text-amber-800">
+                    Lecture seule : seul le propriétaire du compte peut activer la planification.
+                  </p>
+                )}
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={cabinetSchedule.enabled}
+                    disabled={!cabinetSchedule.canEdit}
+                    onChange={(e) => setCabinetSchedule((p) => ({ ...p, enabled: e.target.checked }))}
+                    className="rounded border-slate-300"
+                  />
+                  Activer l’envoi planifié
+                </label>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Fréquence</label>
+                    <select
+                      value={cabinetSchedule.frequency}
+                      disabled={!cabinetSchedule.canEdit || !cabinetSchedule.enabled}
+                      onChange={(e) =>
+                        setCabinetSchedule((p) => ({
+                          ...p,
+                          frequency: e.target.value as "off" | "daily" | "weekly" | "monthly",
+                        }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
+                    >
+                      <option value="daily">Tous les jours</option>
+                      <option value="weekly">Chaque semaine</option>
+                      <option value="monthly">Chaque mois</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Heure (Paris)</label>
+                    <select
+                      value={cabinetSchedule.hourParis}
+                      disabled={!cabinetSchedule.canEdit || !cabinetSchedule.enabled}
+                      onChange={(e) =>
+                        setCabinetSchedule((p) => ({ ...p, hourParis: Number(e.target.value) }))
+                      }
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
+                    >
+                      {Array.from({ length: 24 }, (_, h) => (
+                        <option key={h} value={h}>
+                          {String(h).padStart(2, "0")}:00
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {cabinetSchedule.enabled && cabinetSchedule.frequency === "weekly" && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">Jour</label>
+                      <select
+                        value={cabinetSchedule.weekday}
+                        disabled={!cabinetSchedule.canEdit}
+                        onChange={(e) =>
+                          setCabinetSchedule((p) => ({ ...p, weekday: Number(e.target.value) }))
+                        }
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                      >
+                        <option value={1}>Lundi</option>
+                        <option value={2}>Mardi</option>
+                        <option value={3}>Mercredi</option>
+                        <option value={4}>Jeudi</option>
+                        <option value={5}>Vendredi</option>
+                        <option value={6}>Samedi</option>
+                        <option value={7}>Dimanche</option>
+                      </select>
+                    </div>
+                  )}
+                  {cabinetSchedule.enabled && cabinetSchedule.frequency === "monthly" && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">Jour du mois (1–28)</label>
+                      <select
+                        value={cabinetSchedule.monthDay}
+                        disabled={!cabinetSchedule.canEdit}
+                        onChange={(e) =>
+                          setCabinetSchedule((p) => ({ ...p, monthDay: Number(e.target.value) }))
+                        }
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                      >
+                        {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={cabinetSchedule.onlyConfirmed}
+                    disabled={!cabinetSchedule.canEdit}
+                    onChange={(e) =>
+                      setCabinetSchedule((p) => ({ ...p, onlyConfirmed: e.target.checked }))
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Uniquement les factures confirmées par l’entreprise
+                </label>
+                <div className="flex flex-wrap gap-4">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={cabinetSchedule.notifyInApp}
+                      disabled={!cabinetSchedule.canEdit}
+                      onChange={(e) =>
+                        setCabinetSchedule((p) => ({ ...p, notifyInApp: e.target.checked }))
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Notification dans l’app (cloche)
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={cabinetSchedule.notifyEmail}
+                      disabled={!cabinetSchedule.canEdit}
+                      onChange={(e) =>
+                        setCabinetSchedule((p) => ({ ...p, notifyEmail: e.target.checked }))
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Email de confirmation
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveCabinetSchedule()}
+                  disabled={scheduleSaving || !cabinetSchedule.canEdit}
+                  className="rounded-xl bg-indigo-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-indigo-800 disabled:opacity-50"
+                >
+                  {scheduleSaving ? "Enregistrement…" : "Enregistrer la planification"}
+                </button>
+                {scheduleMsg && (
+                  <p
+                    className={`text-xs ${scheduleMsg.includes("Erreur") || scheduleMsg.includes("seul") ? "text-rose-700" : "text-emerald-700"}`}
+                  >
+                    {scheduleMsg}
+                  </p>
+                )}
+              </div>
+
               {accountantsByRegion.length === 0 ? (
                 <p className="text-sm text-slate-500">Aucun cabinet configuré.</p>
               ) : (

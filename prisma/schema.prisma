@@ -26,6 +26,15 @@ model User {
   pdfHeaderLayout       String             @default("stacked")
   aiCreditsBalance      Int                @default(2000)
   billingPlan           String             @default("starter")
+  cabinetAutoSendEnabled          Boolean   @default(false)
+  cabinetAutoSendFrequency        String    @default("off")
+  cabinetAutoSendHourParis        Int       @default(8)
+  cabinetAutoSendWeekday          Int       @default(1)
+  cabinetAutoSendMonthDay         Int       @default(1)
+  cabinetAutoSendOnlyConfirmed    Boolean   @default(true)
+  cabinetAutoSendLastRunSlot      String?
+  cabinetNotifyOnSend             Boolean   @default(true)
+  cabinetNotifyEmail              Boolean   @default(true)
   deletedAt             DateTime?
   accountants           Accountant[]
   aiOptimizations       AiOptimization[]

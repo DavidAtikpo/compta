@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { NotificationBell } from "@/components/NotificationBell";
 import { TEAM_MODE_UI } from "@/lib/plans";
 
 const titles: Record<string, string> = {
@@ -84,6 +85,7 @@ export function Header({
             Alertes loi
           </button>
         )}
+        <NotificationBell />
         {teamWorkspaceActive && (
           <span
             className="max-w-[5.5rem] truncate rounded-full bg-indigo-100 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-800 sm:hidden"

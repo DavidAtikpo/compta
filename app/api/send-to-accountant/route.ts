@@ -10,6 +10,7 @@ import { ensureInvoiceShareTokens } from "@/lib/ensure-invoice-share-token";
 import { normalizeRegionKey, regionsMatch } from "@/lib/country-regions";
 import { CABINET_FEATURE_DISABLED_MESSAGE, isCabinetFeatureEnabled } from "@/lib/cabinet-feature";
 import { persistInvoiceCabinetSends } from "@/lib/invoice-cabinet-sends";
+import { notifyCabinetSendToUsers } from "@/lib/user-notifications";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -426,6 +427,20 @@ export async function POST(request: Request) {
     recipientEmails.length === 1
       ? recipientEmails[0]
       : `${recipientEmails.length} cabinets (${recipientEmail})`;
+
+  const notifyIds = new Set<string>([workspaceOwnerId]);
+  if (actorUserId) notifyIds.add(actorUserId);
+  try {
+    await notifyCabinetSendToUsers({
+      userIds: [...notifyIds],
+      region,
+      invoiceCount: idsToMark.length,
+      recipients: recipientEmails,
+      automated: false,
+    });
+  } catch (notifyErr) {
+    console.warn("cabinet send notification failed:", (notifyErr as Error).message);
+  }
 
   return NextResponse.json({
     success: true,

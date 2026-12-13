@@ -2198,7 +2198,7 @@ export default function InvoicesPage() {
             <p className="mt-0.5 text-xs text-slate-500">
               OCR, extraction et devises —{" "}
               {cabinetFeatureOn
-                ? "envoi au cabinet manuel (onglets par pays, jamais automatique)"
+                ? "envoi au cabinet manuel ou planifié (Paramètres → Cabinets par pays)"
                 : "sans envoi cabinet"}
             </p>
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
