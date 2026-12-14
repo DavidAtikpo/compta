@@ -8,16 +8,15 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
   type ReactNode,
 } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { InvoicePhotoCropModal } from "@/components/InvoicePhotoCropModal";
 import { SendToCabinetModal, type SendToCabinetInvoice } from "@/components/SendToCabinetModal";
+import { ScheduleCabinetSendModal } from "@/components/ScheduleCabinetSendModal";
+import { formatCabinetScheduledSendFr } from "@/lib/cabinet-schedule-datetime";
 import { UploadRingSpinner } from "@/components/UploadRingSpinner";
 import { isCabinetFeatureEnabledClient } from "@/lib/cabinet-feature";
-import { imageFileToPdf, isInvoicePhotoFile } from "@/lib/image-to-pdf";
 import {
   IMAP_REGION_OPTIONS_SORTED,
   imapCountryFilterMatch,
@@ -41,8 +40,10 @@ import {
   cabinetSentAtForRegion,
   matchesInvoiceWorkflowFilter,
 } from "@/lib/invoice-workflow-ui";
-import { ocrImageFileInBrowser } from "@/lib/client-ocr";
-import { isOcrTextLooselyUsable, isOcrTextQualityGood } from "@/lib/ocr-quality";
+import {
+  PENDING_EXTRACTION_STORAGE_KEY,
+  type PendingExtractionPayload,
+} from "@/lib/invoice-draft";
 
 /** Réglages IMAP Gmail recommandés (identiques pour tous les comptes Gmail). */
 const IMAP_DEFAULT_HOST = "imap.gmail.com";
@@ -224,6 +225,7 @@ interface Invoice {
   accountantReceivedByEmail?: string | null;
   submittedByEmail?: string | null;
   submittedByName?: string | null;
+  cabinetScheduledSendAt?: string | null;
 }
 
 /** Montant réglé suggéré par l’extraction (indication seulement, ne force pas « Règlé = Oui »). */
@@ -444,41 +446,23 @@ function computeActionMenuPlacement(
   return { top, left };
 }
 
-type StructureRow = { id: string; name: string; region: string; type: string; siret: string | null };
 
 type InvoiceExtractProvider = "rules" | "claude" | "openai";
 
-type UploadedDraftUrl = { key: string; name: string; url: string };
-
-type DraftFilePhase = "uploading" | "uploaded" | "registering" | "saved" | "error";
-
-/** Clé stable par fichier (évite les collisions de noms en import masse). */
-function fileKey(file: File): string {
-  return `${file.name}__${file.size}__${file.lastModified}`;
-}
-
-function findUploadedUrl(file: File, urls: UploadedDraftUrl[]): string | null {
-  return urls.find((u) => u.key === fileKey(file))?.url ?? null;
-}
-
-function isDraftImageFile(file: File): boolean {
-  if (file.type.startsWith("image/")) return true;
-  return /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(file.name);
-}
-
-function isDraftSupportedFile(file: File): boolean {
-  return file.type === "application/pdf" || isDraftImageFile(file);
-}
 
 export default function InvoicesPage() {
   const router = useRouter();
   const pathname = usePathname();
   const [invoiceKind, setInvoiceKind] = useState<"achat" | "vente">("achat");
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState("");
   const [userDisplayName, setUserDisplayName] = useState("");
   const cabinetFeatureOn = isCabinetFeatureEnabledClient();
   const [sendCabinetOpen, setSendCabinetOpen] = useState(false);
+  const [scheduleCabinetOpen, setScheduleCabinetOpen] = useState(false);
+  const [scheduleCabinetIds, setScheduleCabinetIds] = useState<string[]>([]);
   const [sendCabinetInvoices, setSendCabinetInvoices] = useState<SendToCabinetInvoice[]>([]);
   /** Envoie réservé au cabinet de l’onglet pays ouvert (pas les autres pays). */
   const [sendCabinetRestrictRegion, setSendCabinetRestrictRegion] = useState<string | null>(null);
@@ -487,25 +471,7 @@ export default function InvoicesPage() {
   /** Liste complète (sans filtre pays) pour les compteurs des onglets cabinet. */
   const [invoicesAllRegions, setInvoicesAllRegions] = useState<Invoice[]>([]);
 
-  // Upload / OCR states
-  const [files, setFiles] = useState<File[]>([]);
-  const [region, setRegion] = useState("france");
-  const [invoiceType, setInvoiceType] = useState<"achat" | "vente">("achat");
-  const [category, setCategory] = useState("");
-  const [amount, setAmount] = useState("");
-  const [currency, setCurrency] = useState("EUR");
-  const [selectedStructureId, setSelectedStructureId] = useState("");
-  const [structures, setStructures] = useState<StructureRow[]>([]);
-  const [showCreateStructureInline, setShowCreateStructureInline] = useState(false);
-  const [newStructureInline, setNewStructureInline] = useState({ name: "", type: "EURL / SASU", siret: "" });
-  const [savingStructureInline, setSavingStructureInline] = useState(false);
-  const [structureInlineMsg, setStructureInlineMsg] = useState("");
   const [message, setMessage] = useState("");
-  const [ocrStatus, setOcrStatus] = useState("");
-  const [uploadedUrls, setUploadedUrls] = useState<UploadedDraftUrl[]>([]);
-  const [clientOcrByFileKey, setClientOcrByFileKey] = useState<Record<string, string>>({});
-  const [fileProgress, setFileProgress] = useState<Record<string, { phase: DraftFilePhase; error?: string }>>({});
-  const [uploading, setUploading] = useState(false);
   const [extractionQueue, setExtractionQueue] = useState<{
     total: number;
     current: number;
@@ -513,7 +479,6 @@ export default function InvoicesPage() {
     ok: number;
     fail: number;
   } | null>(null);
-  const [uploadResult, setUploadResult] = useState("");
 
   // Invoice list states
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -526,6 +491,7 @@ export default function InvoicesPage() {
     );
   }, [invoices, userEmail]);
   const [filterRegion, setFilterRegion] = useState("");
+  const [nameQuery, setNameQuery] = useState("");
   const [filterInvoiceType, setFilterInvoiceType] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
@@ -533,14 +499,6 @@ export default function InvoicesPage() {
   const [filterDateTo, setFilterDateTo] = useState("");
   const [filterCurrency, setFilterCurrency] = useState("");
   const [loadingList, setLoadingList] = useState(true);
-  const [createOpen, setCreateOpen] = useState(false);
-
-  useEffect(() => {
-    if (!createOpen || typeof window === "undefined") return;
-    const v = window.localStorage.getItem("compta-default-invoice-region");
-    if (v?.trim()) setRegion(v.trim().toLowerCase());
-  }, [createOpen, token]);
-
   // Action states
   const [extractingId, setExtractingId] = useState<string | null>(null);
   const [extractionItemStatus, setExtractionItemStatus] = useState<Record<string, ExtractionItemStatus>>({});
@@ -573,11 +531,6 @@ export default function InvoicesPage() {
   const [previewTitle, setPreviewTitle] = useState("Aperçu document");
   /** Aperçu brouillon Cloudinary : image (balise img), PDF (iframe). */
   const [previewImageMode, setPreviewImageMode] = useState(false);
-  /** Upload Cloudinary (OCR + envoi) en cours pour les fichiers du modal nouvelle facture */
-  const [draftUploading, setDraftUploading] = useState(false);
-  const [draftUploadMessage, setDraftUploadMessage] = useState("");
-  const [currentUploadingFileName, setCurrentUploadingFileName] = useState<string | null>(null);
-
   // Email import states
   const [imapHost, setImapHost] = useState("imap.gmail.com");
   const [imapPort, setImapPort] = useState("993");
@@ -589,9 +542,7 @@ export default function InvoicesPage() {
   const [imapEditingServer, setImapEditingServer] = useState(false);
   const [imapShowPassword, setImapShowPassword] = useState(false);
   const [imapCountryFilter, setImapCountryFilter] = useState("");
-  const [createCountryFilter, setCreateCountryFilter] = useState("");
   const [showImapCountryPicker, setShowImapCountryPicker] = useState(false);
-  const [showCreateCountryPicker, setShowCreateCountryPicker] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -601,11 +552,7 @@ export default function InvoicesPage() {
   const selectAllHeaderRef = useRef<HTMLInputElement>(null);
   const actionMenuRef = useRef<HTMLDivElement>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  /** Photo caméra en attente de recadrage (URL object + fichier source) */
-  const [photoCrop, setPhotoCrop] = useState<{ src: string; file: File } | null>(null);
+  const pendingExtractStarted = useRef(false);
 
   const loadCabinetRegions = useCallback(async (t: string) => {
     if (!cabinetFeatureOn) {
@@ -639,42 +586,6 @@ export default function InvoicesPage() {
     if (savedImapUser) setImapUser(savedImapUser);
   }, [loadCabinetRegions]);
 
-  useEffect(() => {
-    if (!createOpen) return;
-    void (async () => {
-      try {
-        const t = token ?? (typeof window !== "undefined" ? window.localStorage.getItem("compta-token") : null);
-        const res = await fetch("/api/structures", {
-          headers: t ? { Authorization: `Bearer ${t}` } : {},
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as StructureRow[];
-        setStructures(data);
-      } catch {
-        // silent
-      }
-    })();
-  }, [createOpen]);
-
-  useEffect(() => {
-    if (!createOpen) return;
-    setCreateCountryFilter("");
-    setFileProgress({});
-    setOcrStatus("");
-    setUploadResult("");
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setCreateOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [createOpen]);
-
-  useEffect(() => {
-    if (!selectedStructureId) return;
-    const existsInRegion = structures.some((s) => s.id === selectedStructureId && s.region === region);
-    if (!existsInRegion) setSelectedStructureId("");
-  }, [region, structures, selectedStructureId]);
-
   const showSendSuccessToast = (text: string) => {
     if (sendSuccessToastTimerRef.current) {
       clearTimeout(sendSuccessToastTimerRef.current);
@@ -692,14 +603,6 @@ export default function InvoicesPage() {
       if (sendSuccessToastTimerRef.current) clearTimeout(sendSuccessToastTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (createOpen) return;
-    setPhotoCrop((pc) => {
-      if (pc?.src) URL.revokeObjectURL(pc.src);
-      return null;
-    });
-  }, [createOpen]);
 
   useEffect(() => {
     if (!openActionMenuId) return;
@@ -791,6 +694,13 @@ export default function InvoicesPage() {
       })),
     );
     setSendCabinetOpen(true);
+  };
+
+  const openScheduleCabinetModal = (items: Invoice[]) => {
+    const ids = items.map((i) => i.id);
+    if (ids.length === 0) return;
+    setScheduleCabinetIds(ids);
+    setScheduleCabinetOpen(true);
   };
 
   const switchToInvoicesTab = () => {
@@ -950,7 +860,6 @@ export default function InvoicesPage() {
       const params = new URLSearchParams(window.location.search);
       const kind = params.get("kind") === "vente" ? "vente" : "achat";
       setInvoiceKind(kind);
-      setInvoiceType(kind);
       applyFilters({ invoiceType: kind });
     };
     applyKindFromUrl();
@@ -964,13 +873,13 @@ export default function InvoicesPage() {
     const params = new URLSearchParams(window.location.search);
     params.set("kind", kind);
     setInvoiceKind(kind);
-    setInvoiceType(kind);
     setFilterInvoiceType(kind);
     applyFilters({ invoiceType: kind });
     router.replace(`${pathname}?${params.toString()}`);
   };
 
   const clearFilters = () => {
+    setNameQuery("");
     setFilterRegion("");
     setFilterInvoiceType("");
     setFilterStatus("");
@@ -988,9 +897,25 @@ export default function InvoicesPage() {
   }, [activeTab]);
 
   const displayedInvoices = useMemo(() => {
-    if (!isCabinetTab(activeTab)) return invoices;
-    return invoices.filter((inv) => inv.fileUrl && isInvoiceExtractionDone(inv));
-  }, [invoices, activeTab]);
+    const q = nameQuery
+      .trim()
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "");
+    const base = !isCabinetTab(activeTab)
+      ? invoices
+      : invoices.filter((inv) => inv.fileUrl && isInvoiceExtractionDone(inv));
+    if (!q) return base;
+    return base.filter((inv) => {
+      const hay = [inv.originalName, inv.fournisseur, inv.numeroFacture]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/\p{M}/gu, "");
+      return hay.includes(q);
+    });
+  }, [invoices, activeTab, nameQuery]);
 
   /** Même liste extraite dans chaque onglet cabinet ; l’envoi cible le pays de l’onglet. */
   const cabinetExtractedTotal = useMemo(() => {
@@ -1164,260 +1089,22 @@ export default function InvoicesPage() {
     return { ok, fail };
   };
 
-  const saveDraftInvoices = async (
-    entries: Array<{ file: File; fileUrl: string | null }>,
-    options?: { closeOnSuccess?: boolean },
-  ): Promise<{ saved: Array<{ id: string; label: string }>; fail: number }> => {
-    if (entries.length === 0) return { saved: [], fail: 0 };
-    const missing = entries.filter((e) => !e.fileUrl);
-    if (missing.length > 0) {
-      setUploadResult(
-        `${missing.length} fichier(s) sans URL Cloudinary — attendez la fin de l’upload ou retirez-les.`,
-      );
-      return { saved: [], fail: missing.length };
-    }
-
-    setUploading(true);
-    setUploadResult("");
-    const saved: Array<{ id: string; label: string }> = [];
-    let fail = 0;
-    const saveErrors: string[] = [];
-    const authT = typeof window !== "undefined" ? window.localStorage.getItem("compta-token") : null;
-
+  useEffect(() => {
+    if (pendingExtractStarted.current) return;
+    const raw = sessionStorage.getItem(PENDING_EXTRACTION_STORAGE_KEY);
+    if (!raw) return;
+    pendingExtractStarted.current = true;
+    sessionStorage.removeItem(PENDING_EXTRACTION_STORAGE_KEY);
     try {
-      for (let i = 0; i < entries.length; i++) {
-        const { file, fileUrl } = entries[i]!;
-        const key = fileKey(file);
-        setOcrStatus(`Enregistrement ${i + 1}/${entries.length} : ${file.name}`);
-        setFileProgress((prev) => ({ ...prev, [key]: { phase: "registering" } }));
-
-        const clientOcr = clientOcrByFileKey[key];
-        const ocrTextForSave =
-          clientOcr &&
-          (isOcrTextQualityGood(clientOcr) || isOcrTextLooselyUsable(clientOcr))
-            ? clientOcr
-            : null;
-
-        const res = await fetch("/api/invoices", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(authT ? { Authorization: `Bearer ${authT}` } : {}),
-          },
-          body: JSON.stringify({
-            filename: file.name,
-            originalName: file.name,
-            size: file.size,
-            mimeType: file.type || (isDraftImageFile(file) ? "image/jpeg" : file.type),
-            ocrText: ocrTextForSave,
-            region,
-            amount: null,
-            category: category || null,
-            invoiceType,
-            structureId: selectedStructureId || null,
-            fileUrl,
-            currency: currency || "EUR",
-          }),
-        });
-
-        if (!res.ok) {
-          fail++;
-          const errJson = await res.json().catch(() => ({}));
-          saveErrors.push(`${file.name} : ${errJson?.error || `erreur ${res.status}`}`);
-          setFileProgress((prev) => ({
-            ...prev,
-            [key]: { phase: "error", error: errJson?.error || "Enregistrement échoué" },
-          }));
-          continue;
-        }
-
-        const inv = await res.json();
-        if (inv?.id) {
-          saved.push({ id: String(inv.id), label: file.name });
-          setFileProgress((prev) => ({ ...prev, [key]: { phase: "saved" } }));
-        }
-      }
-
-      setUploadResult(
-        fail > 0
-          ? `${saved.length} facture(s) enregistrée(s), ${fail} en erreur${saveErrors.length ? ` — ${saveErrors.slice(0, 2).join(" | ")}` : ""}.`
-          : `${saved.length} facture(s) enregistrée(s). L’extraction démarre sur la liste…`,
-      );
-      setOcrStatus("Enregistrement terminé.");
-
-      if (options?.closeOnSuccess !== false && fail === 0) {
-        handleClearAll();
-        setCreateOpen(false);
-      }
-      await reloadInvoices();
-      if (saved.length > 0) {
-        void runExtractionQueue(saved);
+      const parsed = JSON.parse(raw) as PendingExtractionPayload;
+      if (parsed.items?.length) {
+        void reloadInvoices({ silent: true }).then(() => runExtractionQueue(parsed.items));
       }
     } catch {
-      setUploadResult("Erreur lors de l'enregistrement.");
-    } finally {
-      setUploading(false);
+      /* ignore */
     }
-    return { saved, fail };
-  };
-
-  const uploadToCloudinary = async (file: File): Promise<{ url: string } | { error: string }> => {
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return { error: data.error || `Erreur ${res.status}` };
-      if (!data.url) return { error: "URL manquante dans la réponse Cloudinary" };
-      return { url: data.url };
-    } catch (e) {
-      return { error: (e as Error).message || "Erreur réseau" };
-    }
-  };
-
-  const handleFiles = async (newFiles: File[]) => {
-    if (newFiles.length === 0) return;
-    const validFiles = newFiles.filter(isDraftSupportedFile);
-    const rejected = newFiles.filter((f) => !isDraftSupportedFile(f));
-    if (validFiles.length === 0) {
-      setUploadResult(`Fichiers non supportés : ${rejected.map((f) => f.name).join(", ")}. Acceptés : images et PDF.`);
-      return;
-    }
-    setDraftUploading(true);
-    setDraftUploadMessage("Préparation…");
-    setCurrentUploadingFileName(null);
-    try {
-      const prepared: File[] = [];
-      const ocrSources = new Map<string, File>();
-      const convertErrors: string[] = [];
-      for (const file of validFiles) {
-        if (!isInvoicePhotoFile(file)) {
-          prepared.push(file);
-          continue;
-        }
-        setCurrentUploadingFileName(file.name);
-        setDraftUploadMessage("Conversion en PDF…");
-        setOcrStatus(`Conversion en PDF : ${file.name}`);
-        try {
-          const pdf = await imageFileToPdf(file);
-          prepared.push(pdf);
-          ocrSources.set(fileKey(pdf), file);
-        } catch (e) {
-          convertErrors.push(`${file.name} : ${(e as Error).message || "conversion PDF impossible"}`);
-        }
-      }
-      if (prepared.length === 0) {
-        setUploadResult(`Conversion PDF impossible : ${convertErrors.join(" | ")}`);
-        setOcrStatus("");
-        return;
-      }
-
-      setFiles((prev) => [...prev, ...prepared]);
-      setUploadResult("");
-      setOcrStatus("Traitement en cours…");
-      setFileProgress((prev) => {
-        const next = { ...prev };
-        for (const file of prepared) next[fileKey(file)] = { phase: "uploading" };
-        return next;
-      });
-      setDraftUploadMessage("Enregistrement sécurisé sur Cloudinary…");
-      setOcrStatus(`Upload Cloudinary 0/${prepared.length}…`);
-      const urls: UploadedDraftUrl[] = [];
-      const uploadErrors: string[] = [...convertErrors];
-      for (let ui = 0; ui < prepared.length; ui++) {
-        const file = prepared[ui]!;
-        const key = fileKey(file);
-        setCurrentUploadingFileName(file.name);
-        setOcrStatus(`Upload Cloudinary ${ui + 1}/${prepared.length} : ${file.name}`);
-        const result = await uploadToCloudinary(file);
-        if ("url" in result) {
-          urls.push({ key, name: file.name, url: result.url });
-          setFileProgress((prev) => ({ ...prev, [key]: { phase: "uploaded" } }));
-          const ocrSource = ocrSources.get(key);
-          if (ocrSource) {
-            void (async () => {
-              try {
-                const text = await ocrImageFileInBrowser(ocrSource);
-                if (
-                  text &&
-                  (isOcrTextQualityGood(text) || isOcrTextLooselyUsable(text))
-                ) {
-                  setClientOcrByFileKey((prev) => ({ ...prev, [key]: text }));
-                }
-              } catch {
-                /* secours optionnel — l’extraction serveur prend le relais */
-              }
-            })();
-          }
-        } else {
-          uploadErrors.push(`${file.name} : ${result.error}`);
-          setFileProgress((prev) => ({
-            ...prev,
-            [key]: { phase: "error", error: result.error },
-          }));
-          console.error("Upload Cloudinary échoué:", file.name, result.error);
-        }
-      }
-      setCurrentUploadingFileName(null);
-      setUploadedUrls((prev) => [...prev, ...urls]);
-      if (uploadErrors.length > 0) {
-        setUploadResult(`⚠️ ${uploadErrors.join(" | ")}`);
-        setOcrStatus(`${urls.length}/${prepared.length} fichier(s) sur Cloudinary. Corrigez ou retirez les fichiers en erreur.`);
-      } else {
-        setOcrStatus(
-          `✓ ${urls.length} pièce(s) sur Cloudinary. Vous pouvez enregistrer tout de suite — lecture texte éventuelle en arrière-plan, extraction sur la liste ensuite.`,
-        );
-      }
-    } finally {
-      setDraftUploading(false);
-      setCurrentUploadingFileName(null);
-      setDraftUploadMessage("");
-    }
-  };
-
-  const handleFileInput = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      handleFiles(Array.from(e.target.files));
-    }
-    // Permet de reprendre une photo / le même fichier sur mobile
-    e.target.value = "";
-  };
-
-  /** Après capture caméra : recadrage obligatoire avant OCR / Cloudinary */
-  const handleCameraInput = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      void handleFiles([file]);
-      return;
-    }
-    const src = URL.createObjectURL(file);
-    setPhotoCrop({ src, file });
-  };
-
-  const cancelPhotoCrop = () => {
-    if (photoCrop?.src) URL.revokeObjectURL(photoCrop.src);
-    setPhotoCrop(null);
-  };
-
-  const confirmPhotoCrop = async (cropped: File) => {
-    if (photoCrop?.src) URL.revokeObjectURL(photoCrop.src);
-    setPhotoCrop(null);
-    await handleFiles([cropped]);
-  };
-
-  const handleSaveInvoices = async () => {
-    if (files.length === 0) {
-      setUploadResult("Aucun fichier à enregistrer.");
-      return;
-    }
-    const entries = files.map((file) => ({
-      file,
-      fileUrl: findUploadedUrl(file, uploadedUrls),
-    }));
-    await saveDraftInvoices(entries, { closeOnSuccess: true });
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- une fois au montage après création depuis /invoices/new
+  }, []);
 
   const handleJournalFromInvoice = async (id: string) => {
     setJournalFromInvoiceId(id);
@@ -1861,32 +1548,6 @@ export default function InvoicesPage() {
     setPreviewImageMode(false);
   };
 
-  const openDraftCloudinaryPreview = (url: string, title: string, isImage: boolean) => {
-    setPreviewTitle(title);
-    setPreviewUrl(url);
-    setPreviewImageMode(isImage);
-    setPreviewOpen(true);
-  };
-
-  const downloadDraftFromCloudinary = async (url: string, filename: string) => {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(String(res.status));
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = filename || "piece";
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-    } catch {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-  };
-
   const previewInvoiceDocument = async (invId: string, title: string) => {
     const t = token ?? (typeof window !== "undefined" ? window.localStorage.getItem("compta-token") : null);
     if (!t) { setMessage("Connectez-vous pour voir le document."); return; }
@@ -1938,85 +1599,6 @@ export default function InvoicesPage() {
       }
     } catch { /* silent */ }
     finally { setSharingId(null); }
-  };
-
-  const handleDeleteFile = (index: number) => {
-    const removed = files[index];
-    if (!removed) return;
-    const key = fileKey(removed);
-    setFiles((prev) => prev.filter((_, i) => i !== index));
-    setUploadedUrls((prev) => prev.filter((u) => u.key !== key));
-    setFileProgress((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setClientOcrByFileKey((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  };
-
-  const handleClearAll = () => {
-    setPhotoCrop((pc) => {
-      if (pc?.src) URL.revokeObjectURL(pc.src);
-      return null;
-    });
-    setFiles([]); setUploadedUrls([]); setFileProgress({}); setClientOcrByFileKey({});
-    setOcrStatus(""); setUploadResult("");
-    setAmount(""); setCategory(""); setCurrency("EUR"); setMessage("");
-    setInvoiceType("achat");
-    setSelectedStructureId("");
-    setShowCreateStructureInline(false);
-    setNewStructureInline({ name: "", type: "EURL / SASU", siret: "" });
-    setStructureInlineMsg("");
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    if (folderInputRef.current) folderInputRef.current.value = "";
-    if (cameraInputRef.current) cameraInputRef.current.value = "";
-  };
-
-  const handleCreateStructureInline = async () => {
-    if (!newStructureInline.name.trim()) return;
-    setSavingStructureInline(true);
-    setStructureInlineMsg("");
-    try {
-      const res = await fetch("/api/structures", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          name: newStructureInline.name.trim(),
-          region,
-          type: newStructureInline.type.trim() || "EURL / SASU",
-          siret: newStructureInline.siret.trim() || null,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setStructureInlineMsg(typeof data.error === "string" ? data.error : "Erreur création structure.");
-        return;
-      }
-      const createdId = typeof data.id === "string" ? data.id : "";
-      const listRes = await fetch("/api/structures", {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (listRes.ok) {
-        const list = (await listRes.json()) as StructureRow[];
-        setStructures(list);
-      }
-      if (createdId) setSelectedStructureId(createdId);
-      setNewStructureInline({ name: "", type: "EURL / SASU", siret: "" });
-      setShowCreateStructureInline(false);
-      setStructureInlineMsg("Structure créée.");
-      setTimeout(() => setStructureInlineMsg(""), 3000);
-    } catch {
-      setStructureInlineMsg("Erreur réseau.");
-    } finally {
-      setSavingStructureInline(false);
-    }
   };
 
   const exportPDF = async () => {
@@ -2117,10 +1699,6 @@ export default function InvoicesPage() {
     ? displayedInvoices.find((i) => i.id === openActionMenuId)
     : undefined;
 
-  const draftAllOnCloudinary =
-    files.length > 0 && files.every((f) => uploadedUrls.some((u) => u.key === fileKey(f)));
-  const draftSavedCount = files.filter((f) => fileProgress[fileKey(f)]?.phase === "saved").length;
-
   const pendingExtractionInvoices = useMemo(
     () =>
       invoices.filter((inv) => {
@@ -2149,19 +1727,9 @@ export default function InvoicesPage() {
   );
 
   const activeCabinetRegion = activeCabinetRegionKey;
-  const structuresForRegion = structures.filter((s) => s.region === region);
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col px-4 py-3 sm:px-6 lg:px-8">
-      {/* Document preview modal — plein écran */}
-      <InvoicePhotoCropModal
-        open={!!photoCrop}
-        imageSrc={photoCrop?.src ?? null}
-        sourceFile={photoCrop?.file ?? null}
-        onCancel={cancelPhotoCrop}
-        onConfirm={confirmPhotoCrop}
-      />
-
       {previewOpen && previewUrl && (
         <div className="fixed inset-0 z-[60] flex flex-col bg-slate-900/80">
           <div className="flex h-full w-full flex-col overflow-hidden bg-white">
@@ -2190,31 +1758,29 @@ export default function InvoicesPage() {
         </div>
       )}
 
-      <div className="w-full max-w-none min-w-0 space-y-3">
-        {/* Page header */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-lg font-semibold text-slate-900">Factures et pièces justificatives</h1>
-            <p className="mt-0.5 text-xs text-slate-500">
-              OCR, extraction et devises —{" "}
+      <div className="w-full max-w-none min-w-0 space-y-2 sm:space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="hidden min-w-0 sm:block">
+            <h1 className="text-xl font-semibold tracking-tight text-slate-900">Factures</h1>
+            <p className="mt-1 text-sm text-slate-500">
               {cabinetFeatureOn
-                ? "envoi au cabinet manuel ou planifié (Paramètres → Cabinets par pays)"
-                : "sans envoi cabinet"}
+                ? "Extraction, confirmation, puis envoi au cabinet."
+                : "Extraction et suivi des pièces."}
             </p>
-            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
               <Link href="/fichiers" className="font-medium text-indigo-700 hover:text-indigo-900">
-                → Galerie pièces jointes
+                Pièces jointes
               </Link>
               <Link href="/comptabilite/operations" className="font-medium text-indigo-700 hover:text-indigo-900">
-                → Écritures comptables
+                Écritures
               </Link>
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-[1fr_1fr_auto] gap-2 sm:flex sm:flex-wrap sm:items-center">
             <button
               type="button"
               onClick={() => applyFilters()}
-              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              className="rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 sm:px-3 sm:py-2"
             >
               Actualiser
             </button>
@@ -2223,17 +1789,16 @@ export default function InvoicesPage() {
               onClick={() => void exportPDF()}
               disabled={exportingPdf || selectedIds.length === 0}
               title={`Exporte uniquement les lignes cochées (max. ${MAX_PDF_INVOICES}).`}
-              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3 sm:py-2"
             >
-              {exportingPdf ? "PDF…" : "Export PDF"}
+              {exportingPdf ? "PDF…" : "PDF"}
             </button>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="rounded bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+            <Link
+              href="/invoices/new"
+              className="rounded-xl bg-slate-900 px-3 py-2 text-center text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 sm:px-3.5"
             >
-              Ajouter une facture
-            </button>
+              Nouvelle facture
+            </Link>
           </div>
         </div>
 
@@ -2288,8 +1853,8 @@ export default function InvoicesPage() {
         )}
 
         {!extractionQueue && pendingConfirmationInvoices.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5">
-            <p className="min-w-0 text-[11px] font-medium text-indigo-950">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-indigo-50 px-4 py-3">
+            <p className="min-w-0 text-sm font-medium text-indigo-950">
               {pendingConfirmationInvoices.length} facture(s) extraite(s) — vérifiez les montants puis confirmez
             </p>
             <button
@@ -2298,23 +1863,26 @@ export default function InvoicesPage() {
               onClick={() =>
                 void handleConfirmInvoices(pendingConfirmationInvoices.map((inv) => inv.id))
               }
-              className="shrink-0 rounded bg-indigo-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+              className="shrink-0 rounded-xl bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
             >
               {confirmAllBusy ? "Confirmation…" : "Confirmer tout"}
             </button>
           </div>
         )}
 
-        {/* Tabs */}
-        <div className="flex gap-0 overflow-x-auto border-b border-slate-200">
+        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
           <button
             type="button"
             onClick={() => switchToInvoicesTab()}
-            className={`shrink-0 border-b-2 px-3 py-2 text-xs font-medium transition ${activeTab === "invoices" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`}
+            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+              activeTab === "invoices"
+                ? "bg-slate-900 text-white"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
           >
-            Toutes les factures
+            Toutes
             {invoices.length > 0 && (
-              <span className="ml-1.5 rounded bg-slate-200 px-1 py-0 text-[10px] font-semibold text-slate-700">
+              <span className={`ml-1.5 tabular-nums ${activeTab === "invoices" ? "text-white/80" : "text-slate-500"}`}>
                 {invoices.length}
               </span>
             )}
@@ -2325,65 +1893,42 @@ export default function InvoicesPage() {
                 key={regionKey}
                 type="button"
                 onClick={() => switchToCabinetTab(regionKey)}
-                className={`shrink-0 border-b-2 px-3 py-2 text-xs font-medium transition ${
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                   activeTab === `cabinet-${regionKey}`
-                    ? "border-emerald-700 text-emerald-900"
-                    : "border-transparent text-slate-500 hover:text-slate-800"
+                    ? "bg-emerald-800 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                 }`}
               >
-                Cabinet {regionDisplayLabel(regionKey)}
-                <span className="ml-1 tabular-nums opacity-70">({cabinetExtractedTotal})</span>
+                {regionDisplayLabel(regionKey)}
+                <span className="ml-1.5 tabular-nums opacity-70">{cabinetExtractedTotal}</span>
               </button>
             ))}
           {cabinetFeatureOn && cabinetRegions.length === 0 && (
             <Link
               href="/settings"
-              className="shrink-0 border-b-2 border-transparent px-3 py-2 text-xs font-medium text-indigo-700 hover:text-indigo-900"
+              className="shrink-0 rounded-full bg-indigo-50 px-3.5 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
             >
-              + Configurer un cabinet (pays)
+              Configurer un cabinet
             </Link>
           )}
           <button
             type="button"
             onClick={() => setActiveTab("email")}
-            className={`ml-auto shrink-0 border-b-2 px-3 py-2 text-xs font-medium transition ${activeTab === "email" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`}
+            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+              activeTab === "email"
+                ? "bg-slate-900 text-white"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
           >
-            Import email (IMAP)
+            Import email
           </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-2">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
-            <button
-              type="button"
-              onClick={() => switchInvoiceKind("achat")}
-              className={`rounded px-3 py-1 text-[11px] font-medium transition ${
-                invoiceKind === "achat"
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              }`}
-            >
-              Achat
-            </button>
-            <button
-              type="button"
-              onClick={() => switchInvoiceKind("vente")}
-              className={`rounded px-3 py-1 text-[11px] font-medium transition ${
-                invoiceKind === "vente"
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              }`}
-            >
-              Vente
-            </button>
-          </div>
         </div>
 
         {/* ============================================================ */}
         {/* TAB: FACTURES */}
         {/* ============================================================ */}
         {(activeTab === "invoices" || isCabinetTab(activeTab)) && (
-          <div className="w-full min-w-0 max-w-full overflow-hidden">
+          <div className="w-full min-w-0 max-w-full">
             {isCabinetTab(activeTab) && activeCabinetRegion && (
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-emerald-50/60 px-3 py-2.5">
                 <div className="min-w-0">
@@ -2409,149 +1954,219 @@ export default function InvoicesPage() {
               </div>
             )}
 
-            {/* Filters bar */}
-            <div className="border-b border-slate-200 py-2">
-              <div className="flex flex-wrap items-end gap-2">
-                {/* Region */}
+            <div className="relative">
+              <input
+                type="search"
+                value={nameQuery}
+                onChange={(e) => setNameQuery(e.target.value)}
+                placeholder="Rechercher une facture…"
+                aria-label="Rechercher par nom de facture"
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-3 pr-9 text-sm text-slate-900 shadow-sm outline-none placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+              />
+              {nameQuery && (
+                <button
+                  type="button"
+                  onClick={() => setNameQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1.5 text-xs text-slate-400 hover:text-slate-700"
+                  aria-label="Effacer la recherche"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 sm:hidden">
+              <div className="inline-flex min-w-0 flex-1 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => switchInvoiceKind("achat")}
+                  className={`flex-1 rounded-lg py-2 text-xs font-semibold ${
+                    invoiceKind === "achat" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  Achat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchInvoiceKind("vente")}
+                  className={`flex-1 rounded-lg py-2 text-xs font-semibold ${
+                    invoiceKind === "vente" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                  }`}
+                >
+                  Vente
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen((v) => !v)}
+                className={`h-10 shrink-0 rounded-xl border px-3 text-xs font-semibold ${
+                  mobileFiltersOpen
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-800"
+                }`}
+              >
+                {mobileFiltersOpen ? "Fermer" : "Filtres"}
+              </button>
+            </div>
+            <div className={`${mobileFiltersOpen ? "block" : "hidden"} rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:block`}>
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+                <div className="col-span-2 hidden w-full rounded-xl bg-slate-100 p-1 sm:col-span-1 sm:inline-flex sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => switchInvoiceKind("achat")}
+                    className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:py-1.5 ${
+                      invoiceKind === "achat" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                    }`}
+                  >
+                    Achat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchInvoiceKind("vente")}
+                    className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-none sm:py-1.5 ${
+                      invoiceKind === "vente" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                    }`}
+                  >
+                    Vente
+                  </button>
+                </div>
+
                 {!isCabinetTab(activeTab) && (
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Région</label>
                   <select
+                    aria-label="Région"
                     value={filterRegion}
                     onChange={(e) => { setFilterRegion(e.target.value); applyFilters({ reg: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
+                    className="col-span-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200 sm:col-span-1 sm:h-9 sm:w-auto"
                   >
-                    <option value="">Toutes</option>
+                    <option value="">Tous les pays</option>
                     {IMAP_REGION_OPTIONS_SORTED.map((o) => (
                       <option key={o.value} value={o.value}>{o.label}</option>
                     ))}
                   </select>
-                </div>
                 )}
 
-                {/* Status */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Statut</label>
-                  <select
-                    value={filterStatus}
-                    onChange={(e) => { setFilterStatus(e.target.value); applyFilters({ status: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  >
-                    <option value="">Tous</option>
-                    <option value="to_confirm">À confirmer</option>
-                    <option value="confirmed">Confirmées (non envoyées)</option>
-                    {cabinetFeatureOn && (
-                      <>
-                        <option value="to_send">Prêtes à envoyer au cabinet</option>
-                        <option value="sent">Envoyées au cabinet</option>
-                      </>
-                    )}
-                    <option value="not_extracted">À extraire</option>
-                    <option value="archived">Archivées</option>
-                  </select>
-                </div>
+                <select
+                  aria-label="Statut"
+                  value={filterStatus}
+                  onChange={(e) => { setFilterStatus(e.target.value); applyFilters({ status: e.target.value }); }}
+                  className="col-span-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200 sm:col-span-1 sm:h-9 sm:w-auto"
+                >
+                  <option value="">Tous les statuts</option>
+                  <option value="to_confirm">À confirmer</option>
+                  <option value="confirmed">Confirmées</option>
+                  {cabinetFeatureOn && (
+                    <>
+                      <option value="to_send">Prêtes à envoyer</option>
+                      <option value="sent">Envoyées au cabinet</option>
+                    </>
+                  )}
+                  <option value="not_extracted">À extraire</option>
+                  <option value="archived">Archivées</option>
+                </select>
 
-                {/* Invoice type */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Type</label>
-                  <select
-                    value={filterInvoiceType}
-                    onChange={(e) => { setFilterInvoiceType(e.target.value); applyFilters({ invoiceType: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  >
-                    <option value="">Tous</option>
-                    <option value="achat">Achat</option>
-                    <option value="vente">Vente</option>
-                  </select>
-                </div>
+                <input
+                  type="date"
+                  aria-label="Date de début"
+                  value={filterDateFrom}
+                  onChange={(e) => { setFilterDateFrom(e.target.value); applyFilters({ dateFrom: e.target.value }); }}
+                  className="h-10 min-w-0 rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-800 shadow-sm focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200 sm:h-9"
+                />
+                <input
+                  type="date"
+                  aria-label="Date de fin"
+                  value={filterDateTo}
+                  onChange={(e) => { setFilterDateTo(e.target.value); applyFilters({ dateTo: e.target.value }); }}
+                  className="h-10 min-w-0 rounded-xl border border-slate-200 bg-white px-2 text-xs text-slate-800 shadow-sm focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200 sm:h-9"
+                />
 
-                {/* Category */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Catégorie</label>
-                  <select
-                    value={filterCategory}
-                    onChange={(e) => { setFilterCategory(e.target.value); applyFilters({ categ: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  >
-                    <option value="">Toutes</option>
-                    {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </div>
-
-                {/* Currency */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Devise</label>
-                  <select
-                    value={filterCurrency}
-                    onChange={(e) => { setFilterCurrency(e.target.value); applyFilters({ currency: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  >
-                    <option value="">Toutes</option>
-                    {CURRENCY_OPTIONS.map((c) => (
-                      <option key={c.code} value={c.code}>{c.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Extraction facture */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-700">Extraction</label>
-                  <select
-                    value={extractProvider}
-                    onChange={(e) => setExtractProvider(e.target.value as InvoiceExtractProvider)}
-                    className="min-w-[9rem] rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  >
-                    <option value="rules">Sans IA (OCR)</option>
-                    <option value="claude">Avec IA (Claude vision)</option>
-                    <option value="openai">Avec IA (GPT vision)</option>
-                  </select>
-                </div>
-
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Analyse IA</label>
-                  <select
-                    value={aiProvider}
-                    onChange={(e) => setAiProvider(e.target.value as "openai" | "claude" | "perplexity")}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  >
-                    <option value="claude">Claude</option>
-                    <option value="openai">ChatGPT</option>
-                    <option value="perplexity">Perplexity</option>
-                  </select>
-                </div>
-
-                {/* Date from */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">Date facture du</label>
-                  <input
-                    type="date"
-                    value={filterDateFrom}
-                    onChange={(e) => { setFilterDateFrom(e.target.value); applyFilters({ dateFrom: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  />
-                </div>
-
-                {/* Date to */}
-                <div className="flex flex-col gap-0.5">
-                  <label className="text-[10px] font-medium uppercase tracking-wide text-slate-500">au</label>
-                  <input
-                    type="date"
-                    value={filterDateTo}
-                    onChange={(e) => { setFilterDateTo(e.target.value); applyFilters({ dateTo: e.target.value }); }}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400"
-                  />
-                </div>
+                <button
+                  type="button"
+                  aria-expanded={moreFiltersOpen}
+                  onClick={() => setMoreFiltersOpen((v) => !v)}
+                  className={`col-span-2 h-10 rounded-xl border px-3 text-xs font-semibold shadow-sm transition sm:col-span-1 sm:h-9 ${
+                    moreFiltersOpen
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {moreFiltersOpen ? "Moins de filtres" : "Plus de filtres"}
+                </button>
 
                 {hasActiveFilters && (
                   <button
                     type="button"
                     onClick={clearFilters}
-                    className="self-end rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 transition"
+                    className="col-span-2 h-9 rounded-xl px-2 text-left text-xs font-medium text-slate-500 hover:text-slate-900 sm:col-span-1 sm:text-center"
                   >
                     Réinitialiser
                   </button>
                 )}
               </div>
+
+              {moreFiltersOpen && (
+                <div className="mt-3 grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Type
+                    <select
+                      value={filterInvoiceType}
+                      onChange={(e) => { setFilterInvoiceType(e.target.value); applyFilters({ invoiceType: e.target.value }); }}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-200"
+                    >
+                      <option value="">Tous</option>
+                      <option value="achat">Achat</option>
+                      <option value="vente">Vente</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Catégorie
+                    <select
+                      value={filterCategory}
+                      onChange={(e) => { setFilterCategory(e.target.value); applyFilters({ categ: e.target.value }); }}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-200"
+                    >
+                      <option value="">Toutes</option>
+                      {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Devise
+                    <select
+                      value={filterCurrency}
+                      onChange={(e) => { setFilterCurrency(e.target.value); applyFilters({ currency: e.target.value }); }}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-200"
+                    >
+                      <option value="">Toutes</option>
+                      {CURRENCY_OPTIONS.map((c) => (
+                        <option key={c.code} value={c.code}>{c.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Extraction
+                    <select
+                      value={extractProvider}
+                      onChange={(e) => setExtractProvider(e.target.value as InvoiceExtractProvider)}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-200"
+                    >
+                      <option value="rules">Sans IA (OCR)</option>
+                      <option value="claude">Avec IA (Claude vision)</option>
+                      <option value="openai">Avec IA (GPT vision)</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Analyse IA
+                    <select
+                      value={aiProvider}
+                      onChange={(e) => setAiProvider(e.target.value as "openai" | "claude" | "perplexity")}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-200"
+                    >
+                      <option value="claude">Claude</option>
+                      <option value="openai">ChatGPT</option>
+                      <option value="perplexity">Perplexity</option>
+                    </select>
+                  </label>
+                </div>
+              )}
             </div>
 
             {/* Totaux par devise */}
@@ -2587,29 +2202,27 @@ export default function InvoicesPage() {
             )}
 
             {!loadingList && !filterCurrency && currencyBreakdown.length > 1 && (
-              <div className="border-b border-slate-200 bg-slate-50 px-3 py-2">
-                <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                  {invoiceKind === "vente" ? "Recettes par devise" : "Dépenses par devise"}
+              <div className={`${mobileFiltersOpen ? "flex" : "hidden"} -mx-4 items-center gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden`}>
+                <p className="shrink-0 text-xs font-medium text-slate-500">
+                  {invoiceKind === "vente" ? "Recettes" : "Dépenses"}
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  {currencyBreakdown.map((row) => (
-                    <button
-                      key={row.code}
-                      type="button"
-                      onClick={() => {
-                        setFilterCurrency(row.code);
-                        applyFilters({ currency: row.code });
-                      }}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left text-[10px] shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50"
-                    >
-                      <span className="font-semibold text-slate-800">{row.code}</span>
-                      <span className="ml-1.5 font-mono text-slate-700">
-                        {row.totalTTC > 0 ? `${row.totalTTC.toFixed(2)} ${row.symbol}` : "—"}
-                      </span>
-                      <span className="ml-1 text-slate-400">({row.count})</span>
-                    </button>
-                  ))}
-                </div>
+                {currencyBreakdown.map((row) => (
+                  <button
+                    key={row.code}
+                    type="button"
+                    onClick={() => {
+                      setFilterCurrency(row.code);
+                      applyFilters({ currency: row.code });
+                    }}
+                    className="shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50"
+                  >
+                    <span className="font-semibold text-slate-800">{row.code}</span>
+                    <span className="ml-1.5 font-mono text-slate-700">
+                      {row.totalTTC > 0 ? `${row.totalTTC.toFixed(2)} ${row.symbol}` : "—"}
+                    </span>
+                    <span className="ml-1 text-slate-400">{row.count}</span>
+                  </button>
+                ))}
               </div>
             )}
 
@@ -2618,18 +2231,33 @@ export default function InvoicesPage() {
                 <span className="font-medium text-slate-700">
                   {selectedIds.length} sélectionné(s)
                 </span>
-                {cabinetFeatureOn && isCabinetTab(activeTab) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const picked = displayedInvoices.filter((i) => selectedIds.includes(i.id));
-                      if (picked.length === 0) return;
-                      openSendCabinetModal(picked);
-                    }}
-                    className="rounded border border-emerald-700 bg-emerald-50 px-2 py-1 font-medium text-emerald-900 hover:bg-emerald-100"
-                  >
-                    Envoyer la sélection au cabinet
-                  </button>
+                {cabinetFeatureOn && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const picked = displayedInvoices.filter((i) => selectedIds.includes(i.id));
+                        if (picked.length === 0) return;
+                        openScheduleCabinetModal(picked);
+                      }}
+                      className="rounded border border-indigo-600 bg-indigo-50 px-2 py-1 font-medium text-indigo-900 hover:bg-indigo-100"
+                    >
+                      Planifier envoi cabinet
+                    </button>
+                    {isCabinetTab(activeTab) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picked = displayedInvoices.filter((i) => selectedIds.includes(i.id));
+                          if (picked.length === 0) return;
+                          openSendCabinetModal(picked);
+                        }}
+                        className="rounded border border-emerald-700 bg-emerald-50 px-2 py-1 font-medium text-emerald-900 hover:bg-emerald-100"
+                      >
+                        Envoyer maintenant
+                      </button>
+                    )}
+                  </>
                 )}
                 <button
                   type="button"
@@ -2653,7 +2281,7 @@ export default function InvoicesPage() {
             )}
 
             {/* Table */}
-            <div className="min-w-0 max-w-full overflow-x-auto lg:overflow-x-hidden">
+            <div className="min-w-0 max-w-full">
               {loadingList ? (
                 <div className="p-4 space-y-2">
                   {[0, 1, 2, 3].map((i) => <div key={i} className="h-8 rounded bg-slate-100 animate-pulse" />)}
@@ -2671,13 +2299,12 @@ export default function InvoicesPage() {
                       : `${hasActiveFilters ? "Modifiez les filtres ou " : ""}ajoutez une facture ou importez depuis votre email.`}
                   </p>
                   <div className="mt-3 flex justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setCreateOpen(true)}
+                    <Link
+                      href="/invoices/new"
                       className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
                     >
-                      Ajouter
-                    </button>
+                      Nouvelle facture
+                    </Link>
                     <button
                       type="button"
                       onClick={() => setActiveTab("email")}
@@ -2688,7 +2315,94 @@ export default function InvoicesPage() {
                   </div>
                 </div>
               ) : (
-                <table className="w-full max-w-full table-fixed text-[11px]">
+                <>
+                <ul className="space-y-2 lg:hidden">
+                  {invoicesGroupedByMonth.map(({ monthKey, label, items }) => (
+                    <li key={monthKey}>
+                      <p className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                        {label}
+                      </p>
+                      <ul className="space-y-2">
+                        {items.map((inv) => {
+                          const montantTTC = inv.montantTTC ?? inv.amount;
+                          const invSymbol = currencySymbol(inv.currency ?? "EUR");
+                          const title = inv.fournisseur?.trim() || inv.originalName;
+                          const scheduledLabel = formatCabinetScheduledSendFr(inv.cabinetScheduledSendAt);
+                          const wf =
+                            isCabinetTab(activeTab) && activeCabinetRegionKey
+                              ? invoiceWorkflowBadge(inv, { cabinetRegion: activeCabinetRegionKey })
+                              : invoiceWorkflowBadge(inv);
+                          return (
+                            <li
+                              key={inv.id}
+                              className={`flex items-center gap-2 rounded-2xl border px-3 py-2.5 shadow-sm ${
+                                scheduledLabel
+                                  ? "border-indigo-200 bg-indigo-50/40"
+                                  : "border-slate-200 bg-white"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedIds.includes(inv.id)}
+                                onChange={(e) => {
+                                  setSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, inv.id]
+                                      : prev.filter((x) => x !== inv.id),
+                                  );
+                                }}
+                                aria-label={`Sélectionner ${inv.originalName}`}
+                                className="h-4 w-4 shrink-0 rounded border-slate-300"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-medium text-slate-900">{title}</p>
+                                <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                                  {inv.invoiceDate
+                                    ? new Date(inv.invoiceDate).toLocaleDateString("fr-FR")
+                                    : inv.createdAt
+                                      ? new Date(inv.createdAt).toLocaleDateString("fr-FR")
+                                      : "—"}
+                                  {montantTTC != null ? ` · ${Number(montantTTC).toFixed(2)} ${invSymbol}` : ""}
+                                </p>
+                                <span className="mt-1 flex flex-wrap items-center gap-1">
+                                  <span
+                                    className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium ${invoiceWorkflowBadgeClass(wf.tone)}`}
+                                  >
+                                    {wf.label}
+                                  </span>
+                                  {scheduledLabel && (
+                                    <span
+                                      className="mt-1 inline-flex w-fit whitespace-nowrap rounded-full bg-indigo-700 px-2 py-0.5 text-[10px] font-semibold text-white"
+                                      title="Envoi au cabinet planifié"
+                                    >
+                                      Planifié · {scheduledLabel}
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                data-invoice-menu-button={inv.id}
+                                data-invoice-action-menu={inv.id}
+                                aria-expanded={openActionMenuId === inv.id}
+                                aria-haspopup="menu"
+                                aria-label="Autres actions"
+                                onClick={() =>
+                                  setOpenActionMenuId((prev) => (prev === inv.id ? null : inv.id))
+                                }
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-lg leading-none text-slate-700"
+                              >
+                                ⋮
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+                <div className="hidden min-w-0 max-w-full overflow-x-auto lg:block lg:overflow-x-hidden">
+                <table className="w-max min-w-[56rem] table-auto text-[11px] lg:w-full lg:min-w-0 lg:max-w-full lg:table-fixed [&_th]:whitespace-nowrap">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50 text-left">
                       <th className="w-7 px-0.5 py-2 text-center">
@@ -2766,6 +2480,7 @@ export default function InvoicesPage() {
                       const paidDateValue = inv.paidDate ? new Date(inv.paidDate).toISOString().slice(0, 10) : "";
                       const dateAjout  = inv.createdAt ? new Date(inv.createdAt).toLocaleDateString("fr-FR") : "—";
                       const dateFacture = inv.invoiceDate ? new Date(inv.invoiceDate).toLocaleDateString("fr-FR") : "—";
+                      const scheduledLabel = formatCabinetScheduledSendFr(inv.cabinetScheduledSendAt);
                       const regionLabel = regionDisplayLabel(inv.region);
                       return (
                         <tr key={inv.id} className="hover:bg-slate-50 transition-colors">
@@ -2803,6 +2518,14 @@ export default function InvoicesPage() {
                               {(inv.invoiceType ?? "achat") === "vente" ? "Facture de vente" : "Facture d'achat"}
                             </p>
                             {inv.category && <p className="truncate text-[10px] text-slate-400">{inv.category}</p>}
+                            {cabinetFeatureOn && scheduledLabel && (
+                              <span
+                                className="mt-1 inline-flex w-fit whitespace-nowrap rounded-full bg-indigo-700 px-2 py-0.5 text-[10px] font-semibold text-white"
+                                title="Envoi au cabinet planifié"
+                              >
+                                Planifié · {scheduledLabel}
+                              </span>
+                            )}
                           </td>
                           {showAddedByColumn && (
                             <td className="min-w-0 px-1 py-1.5">
@@ -3057,6 +2780,8 @@ export default function InvoicesPage() {
                     })}
                   </tbody>
                 </table>
+                </div>
+                </>
               )}
             </div>
           </div>
@@ -3338,454 +3063,6 @@ export default function InvoicesPage() {
         )}
       </div>
 
-      {/* Modal — nouvelle facture */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true">
-          <button type="button" className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm" aria-label="Fermer" onClick={() => !draftUploading && setCreateOpen(false)} disabled={draftUploading} />
-          <div className="relative z-10 flex max-h-[min(96dvh,920px)] w-full max-w-[min(100%,26rem)] flex-col rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[min(85vh,880px)] sm:max-w-lg sm:rounded-xl">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3 max-sm:py-3.5">
-              <h2 className="text-base font-semibold text-slate-900 max-sm:text-[1.05rem]">Nouvelle facture</h2>
-              <button type="button" onClick={() => setCreateOpen(false)} disabled={draftUploading} className="rounded px-2 py-0.5 text-xs text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40">
-                Fermer
-              </button>
-            </div>
-            <div className="relative min-h-0 flex-1 space-y-3 overflow-y-auto p-4 max-sm:space-y-3.5 max-sm:p-5 max-sm:pb-6">
-              {draftUploading && (
-                <div
-                  className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 rounded-lg bg-white/90 px-6 backdrop-blur-[2px]"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <UploadRingSpinner className="h-14 w-14" aria-label="Envoi vers Cloudinary en cours" />
-                  <div className="max-w-xs text-center">
-                    <p className="text-sm font-semibold text-slate-900">{draftUploadMessage || "Traitement…"}</p>
-                    {currentUploadingFileName && (
-                      <p className="mt-1 break-all text-[11px] leading-snug text-slate-600">{currentUploadingFileName}</p>
-                    )}
-                    <p className="mt-2 text-[10px] text-slate-500">Ne fermez pas cette fenêtre pendant l’envoi.</p>
-                  </div>
-                </div>
-              )}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  disabled={draftUploading || uploading}
-                  title="Sur téléphone ou tablette : ouvre l’appareil photo (caméra arrière si disponible)."
-                  className="flex min-h-[3.5rem] flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-dashed border-slate-400 bg-slate-50 px-3 py-3.5 text-slate-800 transition active:bg-slate-100 max-sm:text-[13px] sm:min-h-0 sm:border sm:border-slate-300 sm:bg-white sm:py-3 sm:text-slate-600 sm:hover:border-slate-400 sm:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <span className="text-xs font-semibold sm:text-[11px]">Prendre une photo</span>
-                  <span className="text-[10px] text-slate-500 sm:text-[10px]">Recadrage, puis PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={draftUploading || uploading}
-                  title="Choisir une ou plusieurs images / PDF."
-                  className="flex min-h-[3.5rem] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3.5 text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 max-sm:text-[13px] sm:min-h-0 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <span className="text-[11px] font-medium">Fichiers</span>
-                  <span className="text-[10px] text-slate-400">JPG/PNG → PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => folderInputRef.current?.click()}
-                  disabled={draftUploading || uploading}
-                  title="Importer un dossier entier (100+ factures)."
-                  className="flex min-h-[3.5rem] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-emerald-400 bg-emerald-50 px-3 py-3.5 text-emerald-900 transition hover:border-emerald-500 hover:bg-emerald-100 max-sm:text-[13px] sm:min-h-0 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <span className="text-[11px] font-semibold">Dossier</span>
-                  <span className="text-[10px] text-emerald-700">Import masse</span>
-                </button>
-              </div>
-              {/*
-                capture=environment : sur mobile, ouvre surtout la caméra arrière (factures).
-                Pas de multiple : meilleure compatibilité iOS ; l’utilisateur peut refaire « Prendre une photo ».
-              */}
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleCameraInput}
-                className="hidden"
-                aria-label="Prendre une photo avec la caméra"
-              />
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,application/pdf,.pdf"
-                multiple
-                onChange={handleFileInput}
-                className="hidden"
-              />
-              <input
-                ref={folderInputRef}
-                type="file"
-                accept="image/*,application/pdf,.pdf"
-                multiple
-                onChange={handleFileInput}
-                className="hidden"
-                {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
-              />
-
-              <div>
-                <span className="mb-1.5 block text-[11px] font-medium text-slate-600">
-                  Pays / région
-                </span>
-                <button
-                  type="button"
-                  aria-expanded={showCreateCountryPicker}
-                  aria-haspopup="listbox"
-                  onClick={() => setShowCreateCountryPicker((v) => !v)}
-                  className="mb-1.5 flex w-full items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-2 text-left text-[11px] font-semibold text-slate-900 transition hover:border-slate-300 hover:bg-slate-100"
-                >
-                  <span>Sélection : {regionDisplayLabel(region)}</span>
-                  <span className="shrink-0 text-slate-400" aria-hidden>{showCreateCountryPicker ? "▲" : "▼"}</span>
-                </button>
-                {showCreateCountryPicker && (
-                  <>
-                    <input
-                      id="create-country-filter"
-                      type="search"
-                      value={createCountryFilter}
-                      onChange={(e) => setCreateCountryFilter(e.target.value)}
-                      placeholder="Tapez pour filtrer (ex. bel, maroc…)"
-                      autoComplete="off"
-                      spellCheck={false}
-                      className="mb-1.5 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
-                    />
-                    <ul
-                      role="listbox"
-                      aria-label="Pays filtrés"
-                      className="max-h-36 overflow-y-auto rounded border border-slate-200 bg-white shadow-inner sm:max-h-40"
-                    >
-                      {IMAP_REGION_OPTIONS_SORTED.filter((o) =>
-                        imapCountryFilterMatch(createCountryFilter, o.label, o.value),
-                      ).map((o) => (
-                        <li key={o.value} role="none">
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={region === o.value}
-                            onClick={() => {
-                              setRegion(o.value);
-                              setCreateCountryFilter("");
-                              setShowCreateCountryPicker(false);
-                            }}
-                            className={`flex w-full items-center px-2 py-1.5 text-left text-[11px] transition hover:bg-slate-100 ${
-                              region === o.value ? "bg-slate-900 font-semibold text-white hover:bg-slate-800" : "text-slate-800"
-                            }`}
-                          >
-                            {o.label}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                    {IMAP_REGION_OPTIONS_SORTED.every(
-                      (o) => !imapCountryFilterMatch(createCountryFilter, o.label, o.value),
-                    ) && (
-                      <p className="mt-1 text-[10px] text-amber-800">Aucun pays ne correspond.</p>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowCreateCountryPicker(false)}
-                      className="mt-1 text-[10px] font-medium text-slate-500 hover:text-slate-800"
-                    >
-                      Fermer la liste
-                    </button>
-                  </>
-                )}
-                <p className="mt-1 text-[10px] text-slate-500">Même liste que l&apos;import email IMAP.</p>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-slate-600">Type de facture</label>
-                <select value={invoiceType} onChange={(e) => setInvoiceType(e.target.value as "achat" | "vente")} className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none">
-                  <option value="achat">Achat</option>
-                  <option value="vente">Vente</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-slate-600">Catégorie</label>
-                <select value={category} onChange={(e) => setCategory(e.target.value)} className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none">
-                  <option value="">Choisir</option>
-                  {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-slate-600">Structure juridique</label>
-                <div className="flex gap-2">
-                  <select
-                    value={selectedStructureId}
-                    onChange={(e) => setSelectedStructureId(e.target.value)}
-                    className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none"
-                  >
-                    <option value="">Aucune</option>
-                    {structuresForRegion.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} - {s.type}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateStructureInline((v) => !v)}
-                    className="shrink-0 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    {showCreateStructureInline ? "Fermer" : "Creer"}
-                  </button>
-                </div>
-                <p className="mt-1 text-[10px] text-slate-500">
-                  {structuresForRegion.length > 0
-                    ? `${structuresForRegion.length} structure(s) pour ${regionDisplayLabel(region)}`
-                    : "Aucune structure pour ce pays. Creer une structure ci-dessous."}
-                </p>
-                {showCreateStructureInline && (
-                  <div className="mt-2 space-y-2 rounded border border-slate-200 bg-white p-2.5">
-                    <input
-                      type="text"
-                      value={newStructureInline.name}
-                      onChange={(e) => setNewStructureInline((p) => ({ ...p, name: e.target.value }))}
-                      className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none"
-                      placeholder="Nom de la structure"
-                    />
-                    <select
-                      value={newStructureInline.type}
-                      onChange={(e) => setNewStructureInline((p) => ({ ...p, type: e.target.value }))}
-                      className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none"
-                    >
-                      <option value="Auto-entrepreneur / Micro">Auto-entrepreneur / Micro</option>
-                      <option value="EURL / SASU">EURL / SASU</option>
-                      <option value="SARL">SARL</option>
-                      <option value="SAS">SAS</option>
-                      <option value="SCI">SCI</option>
-                      <option value="Association loi 1901">Association loi 1901</option>
-                      <option value="Profession libérale BNC">Profession libérale BNC</option>
-                      <option value="Holding IS">Holding IS</option>
-                      <option value="Salarié / Particulier">Salarié / Particulier</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={newStructureInline.siret}
-                      onChange={(e) => setNewStructureInline((p) => ({ ...p, siret: e.target.value }))}
-                      className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none"
-                      placeholder="SIRET (optionnel)"
-                    />
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[10px] text-slate-500">Pays applique: {regionDisplayLabel(region)}</p>
-                      <button
-                        type="button"
-                        onClick={() => void handleCreateStructureInline()}
-                        disabled={savingStructureInline || !newStructureInline.name.trim()}
-                        className="rounded bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-                      >
-                        {savingStructureInline ? "Creation..." : "Valider"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {structureInlineMsg && (
-                  <p className={`mt-1 text-[10px] ${structureInlineMsg.includes("Erreur") ? "text-rose-700" : "text-emerald-700"}`}>
-                    {structureInlineMsg}
-                  </p>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1.5 block text-[11px] font-medium text-slate-600">
-                    Devise
-                  </label>
-                  <select
-                    value={currency}
-                    onChange={(e) => setCurrency(e.target.value)}
-                    className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none"
-                  >
-                    {CURRENCY_OPTIONS.map((c) => (
-                      <option key={c.code} value={c.code}>{c.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-[11px] font-medium text-slate-600">
-                    Montant TTC <span className="font-normal text-slate-400">({currencySymbol(currency)})</span>
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    className="w-full rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none"
-                    placeholder="0.00"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-slate-600">Message comptable</label>
-                <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={3} className="w-full resize-none rounded border border-slate-300 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-900 focus:border-slate-500 focus:outline-none" placeholder="Optionnel" />
-              </div>
-
-              {files.length > 0 && (
-                <div className="rounded-lg border-2 border-slate-200 bg-slate-50 p-3">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] font-bold text-slate-900">
-                        {files.length} pièce(s)
-                        {draftSavedCount > 0 ? ` — ${draftSavedCount} enregistrée(s)` : ""}
-                      </p>
-                      <p className="text-[10px] text-slate-600">
-                        {draftUploading
-                          ? "Upload Cloudinary en cours…"
-                          : uploading
-                            ? "Enregistrement en cours…"
-                            : draftAllOnCloudinary
-                              ? "Sur Cloudinary — cliquez Enregistrer (extraction sur la liste des factures)."
-                              : "En attente d’upload Cloudinary pour au moins un fichier."}
-                      </p>
-                    </div>
-                    <button type="button" onClick={handleClearAll} className="text-[10px] font-medium text-slate-500 hover:text-slate-900">
-                      Tout effacer
-                    </button>
-                  </div>
-                  <ul className="max-h-52 space-y-2 overflow-y-auto sm:max-h-64">
-                    {files.map((file, i) => {
-                      const key = fileKey(file);
-                      const cloud = uploadedUrls.find((u) => u.key === key);
-                      const progress = fileProgress[key];
-                      const isImg = file.type.startsWith("image/");
-                      const phaseLabel =
-                        progress?.phase === "uploading"
-                          ? "Upload…"
-                          : progress?.phase === "uploaded"
-                            ? "Cloudinary ✓"
-                            : progress?.phase === "registering"
-                              ? "Enregistrement…"
-                              : progress?.phase === "saved"
-                                ? "Enregistré ✓"
-                                : progress?.phase === "error"
-                                    ? "Erreur"
-                                    : null;
-                      return (
-                        <li
-                          key={key}
-                          className="flex flex-col gap-2 rounded-md border border-slate-200 bg-white p-2 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="flex min-w-0 flex-1 items-start gap-2">
-                            {cloud && isImg ? (
-                              <button
-                                type="button"
-                                onClick={() => openDraftCloudinaryPreview(cloud.url, file.name, true)}
-                                className="h-14 w-14 shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400"
-                                title="Agrandir"
-                              >
-                                <img src={cloud.url} alt={file.name} className="h-full w-full object-cover" />
-                              </button>
-                            ) : draftUploading && currentUploadingFileName === file.name ? (
-                              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white shadow-sm max-sm:h-[4.5rem] max-sm:w-[4.5rem] sm:h-14 sm:w-14">
-                                <UploadRingSpinner className="h-10 w-10 sm:h-9 sm:w-9" aria-label="Téléchargement vers Cloudinary" />
-                              </span>
-                            ) : (
-                              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded border border-dashed border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-500 max-sm:h-16 max-sm:w-16 sm:h-14 sm:w-14">
-                                {file.type.includes("pdf") ? "PDF" : "IMG"}
-                              </span>
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-[11px] font-medium text-slate-900">{file.name}</p>
-                              <p className="text-[10px] text-slate-500">
-                                {phaseLabel ? (
-                                  <span
-                                    className={
-                                      progress?.phase === "saved"
-                                        ? "font-medium text-emerald-700"
-                                        : progress?.phase === "error"
-                                          ? "font-medium text-rose-700"
-                                          : "font-medium text-blue-700"
-                                    }
-                                  >
-                                    {phaseLabel}
-                                    {progress?.error ? ` — ${progress.error}` : ""}
-                                  </span>
-                                ) : cloud ? (
-                                  <span className="font-medium text-emerald-700">Enregistré sur Cloudinary</span>
-                                ) : (
-                                  <span className="text-amber-700">Upload Cloudinary…</span>
-                                )}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
-                            {cloud && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => openDraftCloudinaryPreview(cloud.url, file.name, isImg)}
-                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-800 hover:bg-slate-50"
-                                >
-                                  Voir
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void downloadDraftFromCloudinary(cloud.url, file.name)}
-                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-800 hover:bg-slate-50"
-                                >
-                                  Télécharger
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteFile(i)}
-                              className="rounded border border-red-200 bg-white px-2 py-1 text-[10px] font-medium text-red-700 hover:bg-red-50"
-                            >
-                              Retirer
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
-                    « Enregistrer » crée les factures en base. L&apos;extraction OCR/IA se lance ensuite sur la page Factures (une par une).
-                  </p>
-                </div>
-              )}
-
-              {ocrStatus && (
-                <div className="rounded border border-blue-100 bg-blue-50 px-3 py-2">
-                  <p className="text-[11px] text-blue-900">{ocrStatus}</p>
-                </div>
-              )}
-
-              {files.length > 0 && draftAllOnCloudinary && !uploading && (
-                <div className="rounded border border-emerald-100 bg-emerald-50 px-3 py-2">
-                  <p className="text-[11px] text-emerald-900">
-                    Cliquez <strong>Enregistrer</strong> — l&apos;extraction démarrera automatiquement sur la liste (
-                    {files.length} facture{files.length > 1 ? "s" : ""}).
-                  </p>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 gap-2">
-                <button
-                  type="button"
-                  onClick={handleSaveInvoices}
-                  disabled={uploading || draftUploading || files.length === 0 || !draftAllOnCloudinary}
-                  className="rounded-lg border-2 border-slate-200 bg-slate-100 px-3 py-2.5 text-[11px] font-semibold text-slate-900 transition hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {uploading
-                    ? `Enregistrement… (${draftSavedCount}/${files.length})`
-                    : files.length > 1
-                      ? `Enregistrer (${files.length})`
-                      : "Enregistrer"}
-                </button>
-              </div>
-
-              {uploadResult && <p className={`border-t border-slate-200 pt-2 text-[11px] ${uploadResult.includes("Erreur") ? "text-slate-800" : "text-slate-700"}`}>{uploadResult}</p>}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Menu actions : fixed = pas coupé par overflow du main / du tableau */}
       {openActionMenuId && actionMenuInvoice && (
         <div
           ref={actionMenuRef}
@@ -3846,49 +3123,12 @@ export default function InvoicesPage() {
               <button
                 type="button"
                 role="menuitem"
-                disabled={sharingId === actionMenuInvoice.id}
-                onClick={() => {
-                  setOpenActionMenuId(null);
-                  void handleShare(actionMenuInvoice.id);
-                }}
-                className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50 disabled:opacity-40"
-              >
-                {shareLinks[actionMenuInvoice.id] ? "Copier le lien de partage" : "Partager (lien)"}
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                role="menuitem"
                 onClick={() => openRenameDialog(actionMenuInvoice)}
                 className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50"
               >
                 Renommer
               </button>
             </li>
-            {cabinetFeatureOn && (
-              <li>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!actionMenuInvoice.fileUrl}
-                  onClick={() => {
-                    setOpenActionMenuId(null);
-                    openSendCabinetModal([actionMenuInvoice]);
-                  }}
-                  className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {isCabinetTab(activeTab) && activeCabinetRegionKey
-                    ? isSentToCabinetRegion(actionMenuInvoice, activeCabinetRegionKey)
-                      ? "Renvoyer au cabinet"
-                      : "Envoyer au cabinet"
-                    : isSentToCabinet(actionMenuInvoice)
-                      ? "Renvoyer au cabinet"
-                      : "Envoyer au cabinet"}
-                </button>
-              </li>
-            )}
-            <li className="pointer-events-none mx-1.5 list-none border-t border-slate-100 py-0" role="separator" />
             <li>
               <button
                 type="button"
@@ -3900,7 +3140,52 @@ export default function InvoicesPage() {
                 }}
                 className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50 disabled:opacity-40"
               >
-                {journalFromInvoiceId === actionMenuInvoice.id ? "Écriture comptable…" : "Générer écriture comptable"}
+                Créer écriture comptable
+              </button>
+            </li>
+            {cabinetFeatureOn && (
+              <>
+                <li>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenActionMenuId(null);
+                      openScheduleCabinetModal([actionMenuInvoice]);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50"
+                  >
+                    Planifier envoi cabinet
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!actionMenuInvoice.fileUrl || sendCabinetOpen}
+                    onClick={() => {
+                      setOpenActionMenuId(null);
+                      openSendCabinetModal([actionMenuInvoice]);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    Envoyer au cabinet maintenant
+                  </button>
+                </li>
+              </>
+            )}
+            <li>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={sharingId === actionMenuInvoice.id}
+                onClick={() => {
+                  setOpenActionMenuId(null);
+                  void handleShare(actionMenuInvoice.id);
+                }}
+                className="w-full px-2.5 py-1.5 text-left hover:bg-slate-50 disabled:opacity-40"
+              >
+                Partager (lien)
               </button>
             </li>
             <li className="pointer-events-none mx-1.5 list-none border-t border-slate-100 py-0" role="separator" />
@@ -3913,16 +3198,36 @@ export default function InvoicesPage() {
                   setOpenActionMenuId(null);
                   void handleDelete(actionMenuInvoice);
                 }}
-                className="w-full px-2.5 py-1.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40"
+                className="w-full px-2.5 py-1.5 text-left text-rose-700 hover:bg-rose-50 disabled:opacity-40"
               >
-                {deletingId === actionMenuInvoice.id ? "Suppression…" : "Supprimer"}
+                Supprimer
               </button>
             </li>
           </ul>
         </div>
       )}
 
-      {cabinetFeatureOn && (
+      {scheduleCabinetOpen && (
+        <ScheduleCabinetSendModal
+          open={scheduleCabinetOpen}
+          invoiceIds={scheduleCabinetIds}
+          invoiceCount={scheduleCabinetIds.length}
+          token={
+            token ??
+            (typeof window !== "undefined" ? window.localStorage.getItem("compta-token") : null)
+          }
+          onClose={() => {
+            setScheduleCabinetOpen(false);
+            setScheduleCabinetIds([]);
+          }}
+          onSaved={(text) => {
+            showSendSuccessToast(text);
+            void reloadInvoices({ silent: true });
+          }}
+        />
+      )}
+
+      {sendCabinetOpen && (
         <SendToCabinetModal
           open={sendCabinetOpen}
           invoices={sendCabinetInvoices}

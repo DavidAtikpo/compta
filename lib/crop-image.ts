@@ -1,4 +1,5 @@
 import type { Area } from "react-easy-crop";
+import { sanitizeInvoiceFileName } from "@/lib/invoice-file-name";
 
 /** Dimensions affichées (orientation EXIF appliquée), pour caler le cadre de recadrage. */
 export function loadImageDimensions(src: string): Promise<{ width: number; height: number }> {
@@ -55,9 +56,10 @@ export async function getCroppedImageFile(
     );
     if (!outBlob) throw new Error("Export image vide");
 
-    const base = originalName.replace(/\.[^./\\]+$/, "").replace(/[^\w.-]+/g, "_") || "photo";
     const ext = outMime === "image/png" ? "png" : "jpg";
-    return new File([outBlob], `${base}.${ext}`, { type: outMime });
+    let name = sanitizeInvoiceFileName(originalName) || "photo";
+    if (!/\.[a-z0-9]+$/i.test(name)) name = `${name}.${ext}`;
+    return new File([outBlob], name, { type: outMime });
   } finally {
     bitmap.close();
   }

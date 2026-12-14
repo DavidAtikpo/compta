@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUserId } from "@/lib/auth-request";
+import { resolveInvoiceWorkspace } from "@/lib/workspace";
+import { runInvoiceCabinetScheduledSends } from "@/lib/invoice-cabinet-scheduled-runner";
 import {
   countUnreadNotifications,
   listUserNotifications,
@@ -15,6 +17,12 @@ export async function GET(request: Request) {
   }
   const url = new URL(request.url);
   const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit") || 25)));
+  try {
+    const { workspaceOwnerId } = await resolveInvoiceWorkspace(userId);
+    await runInvoiceCabinetScheduledSends(new Date(), workspaceOwnerId);
+  } catch (err) {
+    console.warn("scheduled cabinet send:", (err as Error).message);
+  }
   const [items, unreadCount] = await Promise.all([
     listUserNotifications(userId, limit),
     countUnreadNotifications(userId),

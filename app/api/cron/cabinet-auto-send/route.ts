@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isCronAuthorized } from "@/lib/cron-auth";
 import { runCabinetAutoSendBatch } from "@/lib/cabinet-auto-send-runner";
+import { runInvoiceCabinetScheduledSends } from "@/lib/invoice-cabinet-scheduled-runner";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -14,6 +15,17 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Non autorisé." }, { status: 401 });
   }
 
-  const summary = await runCabinetAutoSendBatch();
-  return NextResponse.json({ ok: true, ...summary });
+  const [globalBatch, perInvoice] = await Promise.all([
+    runCabinetAutoSendBatch(),
+    runInvoiceCabinetScheduledSends(),
+  ]);
+  return NextResponse.json({
+    ok: true,
+    globalBatch,
+    perInvoice,
+    usersProcessed: globalBatch.usersProcessed + perInvoice.ownersProcessed,
+    regionsSent: globalBatch.regionsSent + perInvoice.regionsSent,
+    invoicesSent: globalBatch.invoicesSent + perInvoice.invoicesSent,
+    errors: [...globalBatch.errors, ...perInvoice.errors],
+  });
 }

@@ -7,6 +7,7 @@ import { TEAM_MODE_UI } from "@/lib/plans";
 const titles: Record<string, string> = {
   "/": "Tableau de bord",
   "/invoices": "Factures",
+  "/invoices/new": "Nouvelle facture",
   "/fichiers": "Pièces jointes",
   "/comptabilite": "Comptabilité",
   "/comptabilite/operations": "Opérations comptables",

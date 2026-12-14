@@ -1555,7 +1555,7 @@ export default function SettingsPage() {
                   Pays ou zone par défaut (nouvelle facture)
                 </label>
                 <p className="mb-2 text-xs text-slate-500">
-                  Préremplit le sélecteur lorsque vous ouvrez « Nouvelle facture » sur la page Factures.
+                  Préremplit le pays sur la page Nouvelle facture (`/invoices/new`).
                 </p>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                   <select
@@ -1605,10 +1605,11 @@ export default function SettingsPage() {
             <div className="space-y-5 p-6">
               <div className="space-y-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">
                 <div>
-                  <p className="text-sm font-semibold text-slate-900">Envoi automatique au cabinet</p>
+                  <p className="text-sm font-semibold text-slate-900">Envoi automatique global (optionnel)</p>
                   <p className="mt-1 text-xs text-slate-600">
-                    À l’heure choisie (fuseau Europe/Paris), les factures prêtes sont regroupées par pays et envoyées aux
-                    cabinets configurés. Vous recevez une notification à chaque envoi (manuel ou planifié).
+                    En complément des dates planifiées <strong>par facture</strong> (liste Factures ou nouvelle facture),
+                    vous pouvez aussi envoyer en lot à heure fixe (Europe/Paris) toutes les pièces prêtes non encore
+                    envoyées. Notification à chaque envoi (manuel ou planifié).
                   </p>
                 </div>
                 {!cabinetSchedule.canEdit && (

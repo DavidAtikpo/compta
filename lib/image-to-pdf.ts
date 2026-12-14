@@ -5,11 +5,11 @@ const A4_H = 841.89;
 /** Lisible à l’écran / impression, sans PDF trop lourd (upload mobile). */
 const MAX_EDGE = 1920;
 
+/** Images convertibles en PDF via le navigateur (canvas / createImageBitmap). */
 export function isInvoicePhotoFile(file: File): boolean {
-  if (file.type === "image/jpeg" || file.type === "image/jpg" || file.type === "image/png") {
-    return true;
-  }
-  return /\.(jpe?g|png)$/i.test(file.name);
+  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) return false;
+  if (file.type.startsWith("image/")) return true;
+  return /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name);
 }
 
 function pdfFileName(originalName: string): string {
@@ -68,7 +68,7 @@ async function fileToJpegBlob(file: File): Promise<{ blob: Blob; width: number; 
   }
 }
 
-/** Photo ou scan JPG/PNG → PDF une page, prêt à enregistrer. */
+/** Photo ou scan (JPG, PNG, AVIF, WebP…) → PDF une page, prêt à enregistrer. */
 export async function imageFileToPdf(file: File): Promise<File> {
   const { blob, width, height } = await fileToJpegBlob(file);
   const jpeg = new Uint8Array(await blob.arrayBuffer());

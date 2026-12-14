@@ -1,4 +1,5 @@
 import { ensureCabinetScheduleSchema } from "./cabinet-schedule-schema";
+import { ensureInvoiceCabinetScheduleSchema } from "./invoice-cabinet-schedule-schema";
 import { ensureInvoiceWorkflowColumns } from "./invoice-workflow-schema";
 
 let ensurePromise: Promise<void> | null = null;
@@ -9,6 +10,7 @@ export async function ensureAppDatabaseSchema(): Promise<void> {
     ensurePromise = (async () => {
       await ensureInvoiceWorkflowColumns();
       await ensureCabinetScheduleSchema();
+      await ensureInvoiceCabinetScheduleSchema();
     })().catch((err) => {
       ensurePromise = null;
       throw err;

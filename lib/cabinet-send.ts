@@ -8,6 +8,7 @@ import { persistInvoiceCabinetSends } from "./invoice-cabinet-sends";
 import { downloadInvoiceFileBuffer } from "./invoice-file-download";
 import { ensureInvoiceShareTokens } from "./ensure-invoice-share-token";
 import { notifyCabinetSendToUsers } from "./user-notifications";
+import { clearCabinetScheduleForInvoices } from "./invoice-cabinet-schedule-schema";
 
 const SIMPLE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -337,6 +338,7 @@ export async function sendInvoicesToCabinet(options: {
         regionKey,
         new Date(),
       );
+      await clearCabinetScheduleForInvoices(attachmentInvoiceIds, workspaceOwnerId);
     } catch (dbError) {
       console.error("Erreur mise à jour statut factures:", dbError);
     }

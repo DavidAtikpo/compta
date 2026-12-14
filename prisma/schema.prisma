@@ -180,6 +180,7 @@ model Invoice {
   accountantReviewStatus    String?
   accountantReviewedAt      DateTime?
   userConfirmedAt           DateTime?        @db.Timestamptz(6)
+  cabinetScheduledSendAt    DateTime?        @db.Timestamptz(6)
   userConfirmedByUserId     String?
   accountantReceivedAt      DateTime?        @db.Timestamptz(6)
   accountantReceivedByEmail String?          @db.VarChar(255)

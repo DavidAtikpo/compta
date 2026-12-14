@@ -6,6 +6,10 @@ import { resolveInvoiceWorkspace } from "@/lib/workspace";
 import { isOcrTextLooselyUsable, isOcrTextQualityGood } from "@/lib/ocr-quality";
 import { ensureInvoiceWorkflowColumns } from "@/lib/invoice-workflow-schema";
 import { ensureInvoiceFoldersSchema } from "@/lib/invoice-folders-schema";
+import {
+  ensureInvoiceCabinetScheduleSchema,
+  parseCabinetScheduledSendAt,
+} from "@/lib/invoice-cabinet-schedule-schema";
 import { loadInvoiceCabinetSendsMap } from "@/lib/invoice-cabinet-sends";
 
 export async function GET(request: NextRequest) {
@@ -141,6 +145,8 @@ export async function POST(request: NextRequest) {
       invoiceDate,
       fileUrl,
       currency,
+      cabinetScheduledSendAt,
+      scheduledSendAt,
     } = body;
 
     if (!originalName || !region) {
@@ -181,9 +187,17 @@ export async function POST(request: NextRequest) {
     }
     const paidDateVal = invoiceDateVal ?? new Date();
 
+    await ensureInvoiceCabinetScheduleSchema();
+    const scheduleRaw = cabinetScheduledSendAt ?? scheduledSendAt;
+    const scheduleParsed =
+      scheduleRaw === undefined ? null : parseCabinetScheduledSendAt(scheduleRaw);
+    if (scheduleParsed === "invalid") {
+      return NextResponse.json({ error: "Date d’envoi cabinet invalide." }, { status: 400 });
+    }
+
     const result = await pool.query(
-      `INSERT INTO invoices (id, "userId", "submittedByUserId", filename, "originalName", size, "mimeType", "ocrText", region, "accountantId", amount, category, "invoiceType", "structureId", status, "invoiceDate", "fileUrl", currency, "isPaid", "paidDate", "createdAt", "updatedAt")
-       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14, $15, $16, true, $17, NOW(), NOW())
+      `INSERT INTO invoices (id, "userId", "submittedByUserId", filename, "originalName", size, "mimeType", "ocrText", region, "accountantId", amount, category, "invoiceType", "structureId", status, "invoiceDate", "fileUrl", currency, "isPaid", "paidDate", "cabinetScheduledSendAt", "createdAt", "updatedAt")
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14, $15, $16, true, $17, $18, NOW(), NOW())
        RETURNING *`,
       [
         workspaceOwnerId,
@@ -206,6 +220,7 @@ export async function POST(request: NextRequest) {
         fileUrl || null,
         normalizedCurrency,
         paidDateVal,
+        scheduleParsed,
       ]
     );
 

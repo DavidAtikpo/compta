@@ -4,12 +4,15 @@ import { useCallback, useEffect, useState } from "react";
 import Cropper from "react-easy-crop";
 import type { Area } from "react-easy-crop";
 import { getCroppedImageFile, loadImageDimensions } from "@/lib/crop-image";
+import { defaultInvoicePhotoBaseName } from "@/lib/invoice-file-name";
 import "react-easy-crop/react-easy-crop.css";
 
 type InvoicePhotoCropModalProps = {
   open: boolean;
   imageSrc: string | null;
   sourceFile: File | null;
+  /** Nombre de pièces encore en attente après celle-ci (file d’import). */
+  moreCount?: number;
   onCancel: () => void;
   onConfirm: (croppedFile: File) => void | Promise<void>;
 };
@@ -31,6 +34,7 @@ export function InvoicePhotoCropModal({
   open,
   imageSrc,
   sourceFile,
+  moreCount = 0,
   onCancel,
   onConfirm,
 }: InvoicePhotoCropModalProps) {
@@ -65,7 +69,7 @@ export function InvoicePhotoCropModal({
     return () => {
       cancelled = true;
     };
-  }, [open, imageSrc]);
+  }, [open, imageSrc, sourceFile]);
 
   useEffect(() => {
     if (!open) return;
@@ -88,6 +92,13 @@ export function InvoicePhotoCropModal({
     setCrop({ x: 0, y: 0 });
   }, []);
 
+  const tempOutputName = useCallback(() => {
+    if (!sourceFile) return "photo.jpg";
+    const ext = sourceFile.name.match(/\.[a-z0-9]+$/i)?.[0] ?? ".jpg";
+    const base = defaultInvoicePhotoBaseName(sourceFile);
+    return `${base}${ext}`;
+  }, [sourceFile]);
+
   const handleConfirm = async () => {
     if (!imageSrc || !sourceFile || !croppedAreaPixels) {
       setErr("Ajustez légèrement le cadrage puis réessayez.");
@@ -99,7 +110,7 @@ export function InvoicePhotoCropModal({
       const out = await getCroppedImageFile(
         imageSrc,
         croppedAreaPixels,
-        sourceFile.name,
+        tempOutputName(),
         sourceFile.type || "image/jpeg",
       );
       await onConfirm(out);
@@ -133,9 +144,16 @@ export function InvoicePhotoCropModal({
       aria-labelledby="crop-modal-title"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-700 px-3 py-2.5 sm:px-4">
-        <h2 id="crop-modal-title" className="text-sm font-semibold text-white sm:text-base">
-          Recadrer la photo
-        </h2>
+        <div>
+          <h2 id="crop-modal-title" className="text-sm font-semibold text-white sm:text-base">
+            Recadrer la photo
+          </h2>
+          {moreCount > 0 && (
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {moreCount} autre{moreCount > 1 ? "s" : ""} pièce{moreCount > 1 ? "s" : ""} à traiter ensuite
+            </p>
+          )}
+        </div>
         <button
           type="button"
           onClick={onCancel}
@@ -146,10 +164,8 @@ export function InvoicePhotoCropModal({
         </button>
       </div>
 
-      <p className="shrink-0 px-3 py-2 text-[11px] leading-snug text-slate-400 sm:px-4 sm:text-xs">
-        Par défaut, <strong className="font-semibold text-slate-200">toute la photo</strong> est
-        conservée (même proportions que votre cliché). Zoomez seulement si vous voulez rogner des
-        bords. Sinon, utilisez « Photo entière ».
+      <p className="shrink-0 px-4 py-2 text-center text-xs text-slate-400">
+        Zoomez pour rogner, ou gardez la photo entière.
       </p>
 
       <div className="relative min-h-[min(68dvh,620px)] w-full flex-1 sm:min-h-0 sm:flex-1 sm:max-h-[min(58vh,560px)]">
@@ -208,22 +224,24 @@ export function InvoicePhotoCropModal({
           </span>
         </div>
         {err && <p className="text-center text-[11px] text-amber-300">{err}</p>}
-        <button
-          type="button"
-          onClick={() => void handleUseFullPhoto()}
-          disabled={busy || !sourceFile}
-          className="w-full rounded-xl border border-slate-500 py-2.5 text-sm font-semibold text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Photo entière (sans recadrage)
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleConfirm()}
-          disabled={busy || !croppedAreaPixels}
-          className="w-full rounded-xl bg-white py-2.5 text-sm font-bold text-slate-900 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 sm:py-3"
-        >
-          {busy ? "Traitement…" : "Valider le recadrage"}
-        </button>
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => void handleUseFullPhoto()}
+            disabled={busy || !sourceFile}
+            className="rounded-2xl border border-slate-600 py-3 text-sm font-semibold text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Photo entière
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleConfirm()}
+            disabled={busy || !croppedAreaPixels}
+            className="rounded-2xl bg-white py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {busy ? "…" : "Continuer"}
+          </button>
+        </div>
       </div>
     </div>
   );
